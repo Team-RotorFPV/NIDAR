@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Placemark>
+    <name>Simulation only — 400 m x 250 m, home -35.363261, 149.165230</name>
+    <Polygon>
+      <outerBoundaryIs>
+        <LinearRing>
+          <coordinates>
+            149.163029366,-35.363315080,0
+            149.167430634,-35.363315080,0
+            149.167430634,-35.361061757,0
+            149.163029366,-35.361061757,0
+            149.163029366,-35.363315080,0
+          </coordinates>
+        </LinearRing>
+      </outerBoundaryIs>
+    </Polygon>
+  </Placemark>
+</kml>

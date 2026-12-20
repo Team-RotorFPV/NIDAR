@@ -1,0 +1,8 @@
+/.venv/
+/logs/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.coverage
+/map_cache/
+node_modules/

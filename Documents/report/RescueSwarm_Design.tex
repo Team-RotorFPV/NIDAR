@@ -1,0 +1,1178 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[a4paper,margin=20mm,top=23mm,bottom=22mm,headheight=14pt]{geometry}
+\usepackage[table]{xcolor}
+\usepackage{array,longtable,booktabs,enumitem,titlesec,fancyhdr,caption,graphicx,lscape,tikz,needspace,amsmath}
+\usepackage[hidelinks,pdftitle={RescueSwarm system design},pdfauthor={Team Rotor FPV}]{hyperref}
+
+\definecolor{ink}{HTML}{1F3A4D}
+\definecolor{band}{HTML}{E9EEF1}
+\definecolor{scouta}{HTML}{3B7A9E}
+\definecolor{scoutb}{HTML}{7FB3C8}
+\definecolor{carrier}{HTML}{C8793A}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt plus 1pt}
+\setlist{itemsep=2pt,topsep=2pt,parsep=0pt,leftmargin=1.5em}
+\renewcommand{\arraystretch}{1.22}
+\setlength{\tabcolsep}{5pt}
+\setlength{\LTpre}{6pt}\setlength{\LTpost}{8pt}
+\captionsetup{font=small,labelfont={bf,color=ink},skip=5pt}
+\captionsetup[longtable]{justification=raggedright,singlelinecheck=false}
+\titleformat{\section}{\Large\bfseries\color{ink}}{\thesection}{0.7em}{}
+\titleformat{\subsection}{\large\bfseries\color{ink}}{\thesubsection}{0.7em}{}
+\titleformat{\subsubsection}{\normalsize\bfseries\color{ink}}{}{0pt}{}
+\titlespacing*{\section}{0pt}{16pt}{6pt}
+\titlespacing*{\subsection}{0pt}{12pt}{3pt}
+\titlespacing*{\subsubsection}{0pt}{8pt}{1pt}
+\setcounter{tocdepth}{2}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small\color{ink}RescueSwarm system design}
+\fancyhead[R]{\small\color{ink}\nouppercase{\leftmark}}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\renewcommand{\sectionmark}[1]{\markboth{#1}{}}
+\emergencystretch=3em
+
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcommand{\code}[1]{{\small\texttt{#1}}}
+\newcommand{\thead}[1]{\textbf{#1}}
+\newcommand{\fig}[4][]{\begin{figure}[!htbp]\centering\includegraphics[#1]{figures/#2.pdf}\caption{#3}\label{fig:#4}\end{figure}}
+\newcommand{\widefig}[3]{\clearpage\global\pdfpageattr{/Rotate 90}\begin{landscape}\thispagestyle{empty}\vspace*{\fill}\begin{center}\includegraphics[width=0.98\linewidth,height=0.86\textheight,keepaspectratio]{figures/#1.pdf}\captionof{figure}{#2}\label{fig:#3}\end{center}\vspace*{\fill}\end{landscape}\clearpage\global\pdfpageattr{}}
+\let\plainsubsection\subsection
+\renewcommand{\subsection}[1]{\needspace{10\baselineskip}\plainsubsection{#1}}
+\makeatletter\setlength{\@fptop}{0pt}\makeatother
+
+\begin{document}
+\begin{titlepage}
+\vspace*{35mm}
+{\color{ink}\rule{\linewidth}{1.2pt}}\par\vspace{8mm}
+{\Huge\bfseries\color{ink} RescueSwarm system design\par}\vspace{4mm}
+{\Large The mission in eight steps, the software, the timing and the drones\par}\vspace{8mm}
+{\color{ink}\rule{\linewidth}{1.2pt}}\par\vspace{12mm}
+{\large Team Rotor FPV\par}\vspace{2mm}
+{\large NIDAR 2026--27, Problem Statement 1\par}\vspace{2mm}
+{\large 20 December 2026\par}
+\vfill
+\begin{minipage}{0.92\linewidth}\small
+This document collects the design as it stands today. The mission simulator exists. The GCS program, the drone program and the LoRa bridge are still to be written. Flight times, landing times and radio times are calculated from bench data and formulas. None of them has been measured in flight. Section~\ref{sec:open} lists what is still open.
+\end{minipage}
+\end{titlepage}
+
+\tableofcontents
+\clearpage
+
+\section{The system at a glance}
+
+Three drones search up to 10 hectares, find up to 10 people and drop a 200~g kit next to each one. Two scouts search. One X8 carries the kits. A laptop runs our ground control software (GCS), which makes every decision. The drones never talk to each other.
+
+\begin{itemize}
+\item \textbf{The scouts} fly parallel strips over the area and report every person they see. They do not stop.
+\item \textbf{The GCS} works out where each person is, checks the picture with a bigger model and plans the X8's route.
+\item \textbf{The X8} flies to each person, centres over them with its own camera, comes down to about 3.5~m, drops a kit and moves on. It carries 5 kits and reloads once on the pad.
+\end{itemize}
+
+Each drone has a Pixhawk running ArduPilot, which flies it, and a companion computer (``the Pi''), which runs our drone program. The computer on the X8 is not chosen yet.
+
+\par\noindent \begin{tabular}{L{0.20\linewidth}L{0.74\linewidth}}
+\toprule \thead{Link} & \thead{What it carries} \\ \midrule 
+LoRa, 865--867~MHz & Our own short messages: orders, status, detections, delivery results. \\
+Wi-Fi, 5~GHz & The same short messages again, plus live video, pictures and the full MAVLink stream. \\
+ExpressLRS, 2.4~GHz & The safety pilots' transmitters. \\
+\bottomrule
+\end{tabular}\par\vspace{5pt}
+
+Both LoRa and Wi-Fi carry every one of our messages, with the same number, and the receiver ignores the second copy. A drone goes into its lost-link failsafe only when \emph{both} links are down.
+
+Three rules run through the whole design:
+
+\begin{enumerate}
+\item \textbf{Every piece of information has one owner.} The GCS owns the strips, the survivors and the pad. The Pixhawk owns flying, the fence and the low-battery action. Nobody else changes them.
+\item \textbf{Silence is never an answer.} If a drone does not reply, the GCS treats the result as unknown. It does not assume that the order failed or that the drone is on the ground.
+\item \textbf{One drone, or one person, on the pad at a time.}
+\end{enumerate}
+
+\fig[width=\linewidth]{timeline}{One simulated mission, as the design stands (46~s per delivery, X8 at 8~m/s). Ten survivors, all served, finished after 16.0~minutes. It is a typical run from \code{sim/mission\_sim.py}, not a flight.}{timeline}
+
+\section{The method, step by step}\label{sec:steps}
+
+Steps 1 to 8 are in the order they first happen. Steps 3 to 7 then overlap, because the X8 delivers while the scouts are still searching.
+
+\par\noindent \begin{tabular}{L{0.05\linewidth}L{0.20\linewidth}L{0.40\linewidth}L{0.26\linewidth}}
+\toprule & \thead{Step} & \thead{Result} & \thead{When} \\ \midrule 
+1 & Load the area & Fence, strips and settings are on every drone & 5-minute setup \\
+2 & Launch & Scouts are in the air, X8 ready on the pad & 0:00 to about 0:35 \\
+3 & Search & Every strip is flown and checked & to about 8:40 \\
+4 & Detect & A report for each person seen twice & during step 3 \\
+5 & Confirm and geotag & A survivor on the map with a position & within 3 s of a report \\
+6 & Dispatch the X8 & A route for the X8 & at every change \\
+7 & Deliver & One kit beside one person & 46 s each \\
+8 & Return and land & Every drone back in its own corner & 40 to 46 s each \\
+\bottomrule
+\end{tabular}\par\vspace{5pt}
+
+\subsection{Step 1: Load the area and upload the plan}
+
+\textbf{Purpose.} Turn the organisers' KML file into a plan that is stored on every drone before anything flies. This all happens over Wi-Fi, because the drones sit next to the laptop.
+
+\begin{enumerate}
+\item The operator loads the KML file into the GCS.
+\item The GCS makes one geofence for the whole area, 3~m inside the real boundary. The pad must still be inside it.
+\item It splits the area into two equal sectors with a line through the pad, one for each scout.
+\item It cuts each sector into strips, numbered from near the pad outward. The strips are 19~m apart and end 5~m before the boundary.
+\item It checks every planned path against the fence.
+\item It uploads the fence to all three Pixhawks. Each scout also gets one complete Auto mission with its own strips first and the other sector's strips after them.
+\item It sends every Pi the same setup data: the pad origin, the strip table, heights, limits and the program version.
+\item It reads everything back and compares.
+\end{enumerate}
+
+\textbf{Why 19~m.} The 7-inch scout flies at 25~m, where the camera sees 24.2~m across. Taking off 20\% overlap leaves 19~m. Both scouts use the same spacing, so either one can fly any strip.
+
+\textbf{Why every scout stores all strips.} Nothing has to be uploaded in the air later. To move work from one scout to the other, the GCS only sends strip numbers.
+
+Sectors are work assignments. They are not fences, because a scout must be able to help in the other sector.
+
+\subsection{Step 2: Launch}
+
+\textbf{Purpose.} Get the scouts up one after the other without two drones near the pad at once.
+
+Before Start, the three drones sit in their own corners of the 3.66~m pad. The X8 holds 5 kits and 5 more wait at the pad. Start unlocks when at least one scout passes every check.
+
+\begin{enumerate}
+\item The operator presses Start. The 30-minute clock starts.
+\item The 9-inch scout arms, climbs straight up to 30~m and flies to its first strip. On the way up its camera saves pictures of the pad for the landing.
+\item When it is at full height and 15~m from the pad, the GCS launches the 7-inch scout, which climbs to 25~m.
+\item The X8 waits on the pad, disarmed. It takes off at the first confirmed survivor and climbs to 20~m.
+\end{enumerate}
+
+\textbf{If a drone does not launch.} It tries to arm twice, then reports that it is disarmed and why. The others carry on. Once it is fixed, the operator launches it late with one button. Until then its strips belong to nobody, so the other scout takes them when its own are done.
+
+\textbf{If a drone goes silent during launch.} The pad stays blocked for 60~s. The screen says ``Safe to approach'' only after the drone itself has reported that it is disarmed.
+
+\subsection{Step 3: Search}
+
+\textbf{Purpose.} Make the camera pass over every square metre at least twice.
+
+\begin{enumerate}
+\item Each scout flies its strips at 6~m/s without stopping for detections.
+\item At the end of a strip, the Pi checks which ground its processed images really covered. A strip that was not covered is flown once more. If it fails again, the screen shows it as not covered and the search moves on.
+\item When a scout starts its last strip, the GCS looks for work in the other sector. It picks the farthest strip that is free. If none is free, it takes one from the other scout, provided that scout has at least two left.
+\item To move a strip, the GCS sends the first scout a new list without it. When that scout's status shows the new plan number, the strip is free and goes on the helper's list.
+\item At the end of each strip, the Pi tells the Pixhawk which stored strip comes next.
+\end{enumerate}
+
+If a scout lands or is lost, all its unfinished strips become free. A half-flown strip is flown again from the start.
+
+\subsection{Step 4: Detect}
+
+\textbf{Purpose.} Notice every person below and report them within a second or two.
+
+\begin{enumerate}
+\item The Brio 100 looks straight down, with the wide side across the flight direction, at 1280~$\times$~720.
+\item The Pi always takes the newest image and skips any it was too slow for. It needs at least 2 images per second.
+\item For each image it looks up where the drone was when the image was taken: position, height, heading and tilt.
+\item YOLO26n searches for one class, a person. Images taken while tilted more than 15 degrees or turning fast are skipped.
+\item When the same person appears in a second image, the scout reports them over both links and repeats the report until the GCS confirms it. The picture follows over Wi-Fi.
+\item If the person later appears closer to the image centre, the scout sends that better sighting with the same ID.
+\end{enumerate}
+
+At 25~m a person stays in view for 2.3~s, and at 30~m for 2.7~s. At 2 images per second that gives 4 to 5 chances, and the scout needs two.
+
+\subsection{Step 5: Confirm and geotag}
+
+\textbf{Purpose.} Turn a report into one survivor on the map, without duplicates and without asking the operator. This runs on the laptop.
+
+\begin{enumerate}
+\item Work out the position. With the height $h$, the focal length $f = 1324$ pixels and the person at pixel $(x, y)$ in a level image,
+\[ \text{right} = h\,\frac{x-640}{f}, \qquad \text{ahead} = h\,\frac{360-y}{f}. \]
+The GCS then corrects for tilt, turns the result by the heading and adds the drone's position. At 25~m, one pixel is 1.9~cm, and 5 degrees of tilt moves the point by 2.2~m.
+\item Throw away points outside the boundary or near the pad.
+\item Look for a known survivor within about 5~m. If there is one, join the two and average the position, giving more weight to sightings near the image centre. Two people in the same image always stay separate.
+\item Run a bigger detection model on the picture. If it agrees, the survivor is Confirmed. If not, Doubtful. If no picture arrives within 3~s, the GCS accepts the report and the X8 checks it on the spot.
+\end{enumerate}
+
+Doubtful survivors are never deleted. The X8 visits them last. When the X8 is centred over a person, its own position replaces the geotag.
+
+\subsection{Step 6: Dispatch the X8}
+
+\textbf{Purpose.} Deliver every kit in the shortest time that the battery allows. The GCS decides again at every change.
+
+\begin{enumerate}
+\item The X8 launches at the first confirmed survivor.
+\item The GCS drops every survivor the X8 cannot reach, serve and leave again with enough battery and time.
+\item It tries every order of the next stops and keeps the shortest route, including the way back to the pad.
+\item It sends the next 3 targets, so the X8 can carry on through a short loss of both links.
+\item A new survivor changes the current target only if that saves enough distance. The limit will come from testing. A delivery that has started is never interrupted for a new target.
+\end{enumerate}
+
+\textbf{Reloading.} The X8 comes back when it has no kits left, or when only 1 or 2 are left and nobody is waiting. With 3 to 5 kits and nobody waiting it hovers for up to 60~s, then returns. The screen says ``Safe to load'' only if no scout is due within 2~minutes. If a scout does have to come back, the screen says ``LEAVE THE PAD'' with a sound, and the scout waits.
+
+\subsection{Step 7: Deliver}
+
+\textbf{Purpose.} Put one kit within 1~m of the person. The geotag can be several metres off, so the X8 finds the person again with its own camera.
+
+\begin{enumerate}
+\item Arrive at 20~m above the target and look for the person. If nobody is visible, search a 10~m square around the spot. Anyone within 2~m of a place already served is ignored.
+\item Centre: hover, take a picture, calculate the distance, move, and repeat until the X8 is within 1.5~m.
+\item Come down to 10~m and centre to 0.7~m. Come down to 3.5~m and centre to 0.3~m. Optical flow holds the hover steady between pictures.
+\item Save the position as the final geotag, then move 0.5~m to the side.
+\item Save ``about to drop'' to disk, drop one kit and take a picture.
+\item Climb, take a second picture at about 8~m, report the result over both links and leave. The pictures follow over Wi-Fi.
+\end{enumerate}
+
+If the X8 loses the person on the way down, it climbs one stage and looks again, twice at most. If nobody is there at all, it reports that and keeps the kit. After 90~s it gives up and the GCS plans that survivor again later.
+
+\subsection{Step 8: Return and land}
+
+\textbf{Purpose.} Bring three drones back onto one 3.66~m pad, one at a time.
+
+Three rules apply:
+
+\begin{enumerate}
+\item \textbf{Return early.} Our software sends a drone home while it can still wait for its turn. The Pixhawk's own low-battery return is the last resort.
+\item \textbf{One drone at a time.} The GCS controls the pad in every stage, also after ``Return all''.
+\item \textbf{Load only when it is safe.} Nobody steps on the pad unless the screen says so.
+\end{enumerate}
+
+The sequence for each drone:
+
+\begin{enumerate}
+\item It flies to its own waiting point, about 20~m from the pad and at its own height.
+\item The GCS calls the X8 first, because its battery is the limit. After that it calls the drone with the lowest battery.
+\item GPS brings the drone over the spot it took off from, and the Pixhawk turns it to its takeoff heading.
+\item From about 15~m down, the Pi compares the live picture with the one it took at the same height during takeoff. The shift between them is the landing error. The Pi sends it to the Pixhawk, which corrects the descent.
+\item The last metre is straight down. The drone disarms, and the GCS calls the next one.
+\end{enumerate}
+
+If the pictures do not match, the Pixhawk climbs and tries again, twice at most, and then lands on GPS alone.
+
+\textbf{If both links are lost,} each drone lands in its own minute by GPS time. The X8 owns the minutes that divide by 3, the 9-inch the next one, the 7-inch the one after. A landing starts only in the first 10~s of that minute and has no retries, so it ends before the next drone's minute begins.
+
+\clearpage
+\section{The software in the eight steps}
+
+This section follows the same eight steps through the code. Each table reads from top to bottom. ``GCS'' is the laptop and ``Drone'' is the Pi on the drone. Section~\ref{sec:software} then lists every file and function.
+
+\needspace{9\baselineskip}
+\subsection{Step 1: Load the area and upload the plan}
+The GCS does all the work. The Pixhawks and Pis only store what they get.
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.1000\linewidth-2\tabcolsep\relax}L{\dimexpr 0.3600\linewidth-2\tabcolsep\relax}L{\dimexpr 0.5400\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Where} & \thead{Function} & \thead{What happens} \\ \midrule 
+GCS & \code{load\_\allowbreak{}kml\allowbreak()} & Reads the boundary points from the file. \\
+GCS & \code{check\_\allowbreak{}boundary\allowbreak()} & Checks that the shape is closed, about 10 ha and contains the pad. \\
+GCS & \code{make\_\allowbreak{}geofence\allowbreak()} & Shrinks the boundary by 3 m. \\
+GCS & \code{split\_\allowbreak{}sectors\allowbreak()}, \code{make\_\allowbreak{}strips\allowbreak()} & Makes the two halves and the numbered strips. \\
+GCS & \code{is\_\allowbreak{}inside\allowbreak()} & Checks every planned path against the fence. \\
+GCS & \code{strips\_\allowbreak{}to\_\allowbreak{}mission\allowbreak()}, \code{setup\_\allowbreak{}data\allowbreak()} & Builds the Auto mission for each scout and the setup data for each Pi. \\
+GCS & \code{clear\_\allowbreak{}old\_\allowbreak{}plans\allowbreak()}, \code{upload\_\allowbreak{}fence\allowbreak()}, \code{upload\_\allowbreak{}mission\allowbreak()} & Deletes old plans and uploads the new ones to the Pixhawks over Wi-Fi. \\
+GCS & \code{verify\allowbreak()}, \code{check\_\allowbreak{}settings\allowbreak()} & Reads everything back, compares it and checks the Pixhawk settings. \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+State: the mission goes from Setup to Planned to Uploaded. If anything differs, the upload is repeated.
+
+\needspace{9\baselineskip}
+\subsection{Step 2: Launch}
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.1000\linewidth-2\tabcolsep\relax}L{\dimexpr 0.3600\linewidth-2\tabcolsep\relax}L{\dimexpr 0.5400\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Where} & \thead{Function} & \thead{What happens} \\ \midrule 
+GCS & \code{ready\_\allowbreak{}check\allowbreak()} & Lists what is missing on each drone. Unlocks Start when one scout is ready. \\
+GCS & \code{start\_\allowbreak{}mission\allowbreak()} & Starts the clock and saves the state. \\
+GCS & \code{take\allowbreak()}, \code{launch\allowbreak()} & Takes the pad for the 9-inch scout and sends the order. \\
+Drone & \code{handle\_\allowbreak{}message\allowbreak()} & Checks that the order is allowed, confirms it and stores it. \\
+Drone & \code{save\_\allowbreak{}takeoff\_\allowbreak{}pictures\allowbreak()} & Vision saves pictures of the pad during the climb. \\
+Drone & \code{start\_\allowbreak{}saved\_\allowbreak{}mission\allowbreak()} & Arms in Auto. The Pixhawk takes off and flies the stored mission. \\
+GCS & \code{has\_\allowbreak{}left\_\allowbreak{}pad\allowbreak()}, \code{launch\_\allowbreak{}result\allowbreak()} & Frees the pad when the drone is clear, or blocks it when the result is unknown. \\
+GCS & \code{late\_\allowbreak{}launch\allowbreak()} & Launches a repaired drone with the strips that are left. \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+Messages: Order (launch) to the drone, Status back. Launch progress is part of every status.
+
+\needspace{9\baselineskip}
+\subsection{Step 3: Search}
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.1000\linewidth-2\tabcolsep\relax}L{\dimexpr 0.3600\linewidth-2\tabcolsep\relax}L{\dimexpr 0.5400\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Where} & \thead{Function} & \thead{What happens} \\ \midrule 
+Drone & \code{run\_\allowbreak{}scout\allowbreak()} & Follows which waypoint the Pixhawk reached, and so which strip it is flying. \\
+Drone & \code{strip\_\allowbreak{}was\_\allowbreak{}covered\allowbreak()}, \code{report\_\allowbreak{}strip\allowbreak()} & Checks the ground the images covered and sends the result. \\
+GCS & \code{mark\_\allowbreak{}strip\allowbreak()} & Sets the strip to done, or back to waiting for one more try. \\
+GCS & \code{help\_\allowbreak{}other\_\allowbreak{}scout\allowbreak()}, \code{enough\_\allowbreak{}battery\allowbreak()} & Finds work for a scout that is on its last strip. \\
+GCS & \code{send\_\allowbreak{}list\allowbreak()}, \code{check\_\allowbreak{}plan\allowbreak()} & Sends a complete new strip list and waits until the status shows its plan number. \\
+Drone & \code{set\_\allowbreak{}strip\_\allowbreak{}list\allowbreak()}, \code{jump\_\allowbreak{}to\_\allowbreak{}strip\allowbreak()} & Stores the list and points the Pixhawk to the next strip. \\
+Drone & \code{early\_\allowbreak{}return\allowbreak()} & Sends the scout home while it can still wait for its turn. \\
+GCS & \code{free\_\allowbreak{}strips\allowbreak()} & Frees the strips of a scout that landed or was lost. \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+Messages: Strip list to the scout. Strip result and Status back.
+
+\needspace{9\baselineskip}
+\subsection{Step 4: Detect}
+All of this runs on the scout. Vision is its own process, so a slow image never delays an order.
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.1000\linewidth-2\tabcolsep\relax}L{\dimexpr 0.3600\linewidth-2\tabcolsep\relax}L{\dimexpr 0.5400\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Where} & \thead{Function} & \thead{What happens} \\ \midrule 
+Drone & \code{newest\_\allowbreak{}image\allowbreak()} & Takes the latest camera image with its time. \\
+Drone & \code{is\_\allowbreak{}turning\allowbreak()} & Skips images taken while tilted or turning. \\
+Drone & \code{find\_\allowbreak{}people\allowbreak()} & Runs YOLO26n and returns a box and a confidence for each person. \\
+Drone & \code{position\_\allowbreak{}at\allowbreak()} & Looks up where the drone was when the image was taken. \\
+Drone & \code{seen\_\allowbreak{}twice\allowbreak()} & Links the same person across images. \\
+Drone & \code{save\_\allowbreak{}counter\allowbreak()}, \code{report\_\allowbreak{}person\allowbreak()} & Gives the person a number that is never reused and sends the report. \\
+Drone & \code{send\_\allowbreak{}image\allowbreak()} & Sends the picture over Wi-Fi, or keeps it until Wi-Fi is back. \\
+Drone & \code{improve\_\allowbreak{}report\allowbreak()} & Sends a better sighting later, with the same ID. \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+Message: Person found, repeated by \code{queue\_\allowbreak{}until\_\allowbreak{}confirmed\allowbreak()}.
+
+\needspace{9\baselineskip}
+\subsection{Step 5: Confirm and geotag}
+All of this runs on the laptop.
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.1000\linewidth-2\tabcolsep\relax}L{\dimexpr 0.3600\linewidth-2\tabcolsep\relax}L{\dimexpr 0.5400\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Where} & \thead{Function} & \thead{What happens} \\ \midrule 
+GCS & \code{add\_\allowbreak{}report\allowbreak()} & Entry point. A known ID updates that survivor, if the new sighting is better. \\
+GCS & \code{pixel\_\allowbreak{}to\_\allowbreak{}gps\allowbreak()} & Turns the pixel, height, heading and tilt into a position. \\
+GCS & \code{is\_\allowbreak{}possible\allowbreak()} & Rejects points outside the boundary or near the pad. \\
+GCS & \code{find\_\allowbreak{}match\allowbreak()}, \code{merge\allowbreak()} & Joins repeat sightings within about 5 m. \\
+GCS & \code{receive\_\allowbreak{}images\allowbreak()}, \code{check\_\allowbreak{}image\allowbreak()} & Saves the picture and runs the bigger model on it in a separate process. \\
+GCS & \code{set\_\allowbreak{}status\allowbreak()} & New becomes Confirmed or Doubtful. \\
+GCS & \code{update\allowbreak()}, \code{save\allowbreak()} & Saves the change to disk. Then the dispatcher runs. \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+Two things are stored for each survivor: how sure we are, and where the kit is.
+
+\needspace{9\baselineskip}
+\subsection{Step 6: Dispatch the X8}
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.1000\linewidth-2\tabcolsep\relax}L{\dimexpr 0.3600\linewidth-2\tabcolsep\relax}L{\dimexpr 0.5400\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Where} & \thead{Function} & \thead{What happens} \\ \midrule 
+GCS & \code{decide\allowbreak()} & Runs at every change and picks the X8's next action. \\
+GCS & \code{can\_\allowbreak{}reach\_\allowbreak{}and\_\allowbreak{}return\allowbreak()} & Checks battery, kits and time for every target. \\
+GCS & \code{best\_\allowbreak{}route\allowbreak()}, \code{should\_\allowbreak{}switch\allowbreak()} & Finds the shortest route, and changes target only if it is worth it. \\
+GCS & \code{send\_\allowbreak{}targets\allowbreak()} & Sends the next 3 targets with a list number. \\
+Drone & \code{follow\_\allowbreak{}targets\allowbreak()}, \code{go\_\allowbreak{}to\allowbreak()} & Uses the newest list, ignores older ones and flies to the first target. \\
+GCS & \code{needs\_\allowbreak{}reload\allowbreak()}, \code{hover\_\allowbreak{}or\_\allowbreak{}return\allowbreak()} & Decides between hovering and going back to the pad. \\
+GCS & \code{safe\_\allowbreak{}to\_\allowbreak{}load\allowbreak()}, \code{kits\_\allowbreak{}loaded\allowbreak()} & Allows loading, then sets the count to 5 and launches again. \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+Messages: Targets and Kits loaded to the X8. Status and Delivery result back.
+
+\needspace{9\baselineskip}
+\subsection{Step 7: Deliver}
+All of this runs on the X8. The GCS leaves it alone until the delivery ends.
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.1000\linewidth-2\tabcolsep\relax}L{\dimexpr 0.3600\linewidth-2\tabcolsep\relax}L{\dimexpr 0.5400\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Where} & \thead{Function} & \thead{What happens} \\ \midrule 
+Drone & \code{deliver\allowbreak()} & Runs the whole delivery and watches the 90 s limit. \\
+Drone & \code{find\_\allowbreak{}people\allowbreak()}, \code{already\_\allowbreak{}served\allowbreak()} & Looks for the person and skips anyone who has a kit. \\
+Drone & \code{search\_\allowbreak{}around\allowbreak()} & Flies a 10 m square if nobody is visible. \\
+Drone & \code{wait\_\allowbreak{}until\_\allowbreak{}steady\allowbreak()}, \code{centre\_\allowbreak{}over\_\allowbreak{}person\allowbreak()} & Hover, picture, calculate, move, repeat. \\
+Drone & \code{come\_\allowbreak{}down\_\allowbreak{}in\_\allowbreak{}stages\allowbreak()} & 20 m, 10 m, 3.5 m, centring at each. \\
+Drone & \code{side\_\allowbreak{}step\allowbreak()} & Moves 0.5 m beside the person. \\
+Drone & \code{save\_\allowbreak{}drop\allowbreak()}, \code{drop\_\allowbreak{}kit\allowbreak()} & Saves what is about to happen, then releases one kit. \\
+Drone & \code{take\_\allowbreak{}proof\allowbreak()}, \code{kit\_\allowbreak{}fell\allowbreak()} & Takes the two pictures and checks that the kit is gone. \\
+GCS & \code{set\_\allowbreak{}final\_\allowbreak{}position\allowbreak()}, \code{set\_\allowbreak{}job\allowbreak()} & Updates the geotag and marks the survivor Delivered. \\
+GCS & \code{add\_\allowbreak{}extra\_\allowbreak{}person\allowbreak()} & Adds a second person the X8 saw on the spot. \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+Message: Delivery result, with one of five outcomes.
+
+\needspace{9\baselineskip}
+\subsection{Step 8: Return and land}
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.1000\linewidth-2\tabcolsep\relax}L{\dimexpr 0.3600\linewidth-2\tabcolsep\relax}L{\dimexpr 0.5400\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Where} & \thead{Function} & \thead{What happens} \\ \midrule 
+Drone & \code{early\_\allowbreak{}return\allowbreak()}, \code{watch\_\allowbreak{}gcs\allowbreak()} & Decide to go home because of battery or because both links are lost. \\
+Drone & \code{go\_\allowbreak{}to\allowbreak()} & Flies to the waiting point. The status then says waiting to land. \\
+GCS & \code{next\_\allowbreak{}to\_\allowbreak{}land\allowbreak()}, \code{take\allowbreak()} & Picks the X8 first, then the lowest battery, and gives it the pad. \\
+Drone & \code{return\_\allowbreak{}home\allowbreak()} & Switches the Pixhawk to return-to-launch. \\
+Drone & \code{pick\_\allowbreak{}picture\allowbreak()}, \code{compare\allowbreak()} & Finds the takeoff picture for this height and measures the shift. \\
+Drone & \code{guide\_\allowbreak{}landing\allowbreak()} & Sends the offset and distance to the Pixhawk. \\
+GCS & \code{block\allowbreak()} & Blocks the pad when a Pixhawk returns by itself, warns people and holds other drones. \\
+Drone & \code{my\_\allowbreak{}minute\allowbreak()} & With both links lost, allows the landing only in this drone's own minute. \\
+GCS & \code{finish\_\allowbreak{}mission\allowbreak()} & Stops the clock and saves the report when every drone is disarmed. \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+Messages: Order (go to waiting point, land, hold) to the drone. Status back.
+
+
+\clearpage
+\section{The software as a whole}\label{sec:software}
+
+\subsection{Programs}
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.2000\linewidth-2\tabcolsep\relax}L{\dimexpr 0.2667\linewidth-2\tabcolsep\relax}L{\dimexpr 0.3333\linewidth-2\tabcolsep\relax}L{\dimexpr 0.2000\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Program} & \thead{Runs on} & \thead{Language} & \thead{We write it?} \\ \midrule 
+GCS & Laptop & Python, with a browser screen in HTML and JavaScript & Yes \\
+Drone program & Computer on each drone & Python & Yes \\
+LoRa bridge & Each ESP32 LoRa board & C++ (Arduino) & Yes, small \\
+mavlink-router & Computer on each drone & Ready-made & No, only settings \\
+ArduPilot & Pixhawk & Ready-made & No, only settings \\
+Mission Planner & Laptop & Ready-made & No \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+
+
+All three drones run the same drone program. A settings file on each drone says whether it is a scout or the X8.
+
+\subsection{File structure}
+
+\begingroup\footnotesize
+\begin{verbatim}
+NIDAR/
+|-- APPROACH.md              the agreed mission steps
+|-- SOFTWARE.md              this design
+|-- DIAGRAMS.md              state machines and flows
+|-- DRONES.md                drone specifications and Pixhawk settings
+|-- shared/                  one copy on the laptop and one on every drone
+|   |-- messages.py
+|   |-- geo.py
+|   |-- camera_math.py
+|   |-- links.py             sends our messages over both links
+|   |-- lora_link.py
+|   |-- settings.py
+|   `-- logger.py            writes everything to a log file
+|-- gcs/                     laptop
+|   |-- run.py               the one file you run. Starts main.py and restarts it after a crash
+|   |-- main.py
+|   |-- kml_loader.py
+|   |-- planner.py
+|   |-- mavlink_link.py
+|   |-- mission_control.py
+|   |-- strip_manager.py
+|   |-- image_receiver.py
+|   |-- geotag.py
+|   |-- survivors.py
+|   |-- dispatcher.py
+|   |-- pad.py               who may use the pad: launches, landings, loading
+|   |-- mission_state.py
+|   |-- radio_schedule.py
+|   |-- mission_planner_bridge.py
+|   `-- screen/
+|       |-- server.py
+|       |-- index.html
+|       |-- app.js
+|       |-- style.css
+|       `-- leaflet/         map library, stored locally
+|-- drone/                   Pi on each drone
+|   |-- main.py              starts by itself at power-on
+|   |-- pixhawk.py
+|   |-- camera.py
+|   |-- vision.py            runs the camera, detector and landing comparison
+|   |-- detector.py
+|   |-- wifi_sender.py
+|   |-- radio.py
+|   |-- failsafe.py
+|   |-- scout.py             scouts only
+|   |-- carrier.py           X8 only
+|   |-- kit_release.py       X8 only, placeholder
+|   `-- landing.py
+|-- lora/lora_bridge/lora_bridge.ino
+|-- config/
+|   |-- mission.yaml         heights, speeds, margins, limits
+|   |-- drone_9inch.yaml
+|   |-- drone_7inch.yaml
+|   |-- drone_x8.yaml
+|   |-- mavlink-router.conf
+|   `-- pixhawk/             ArduPilot settings for each drone
+|-- models/                  trained detection models
+|-- sim/
+|   |-- mission_sim.py       whole-mission timing and battery simulator, written
+|   `-- ...                  fake LoRa and fake camera, to test on one laptop
+|-- tests/
+|-- missions/                KML files
+`-- logs/                    one folder per run: log, state, pictures, report
+\end{verbatim}
+\endgroup
+
+``Shared'' means that the laptop and every drone use the same files. Each computer has its own copy. At setup the GCS compares version numbers, and the ready check fails if they differ.
+
+\subsection{Who owns what}
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.6522\linewidth-2\tabcolsep\relax}L{\dimexpr 0.3478\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Information} & \thead{Owner} \\ \midrule 
+Area, strips, survivors, kits, landing order & GCS \\
+Flying, fence, low battery & Pixhawk \\
+Its own current orders, unsent reports, places already served, takeoff pictures & Drone program, saved to disk \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+
+
+\subsection{Connections}
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.5294\linewidth-2\tabcolsep\relax}L{\dimexpr 0.4706\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Device} & \thead{Address} \\ \midrule 
+Access point & 192.168.10.1 \\
+Laptop & 192.168.10.2 \\
+9-inch scout, MAVLink ID 1 & 192.168.10.11 \\
+7-inch scout, MAVLink ID 2 & 192.168.10.12 \\
+X8, MAVLink ID 3 & 192.168.10.13 \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.1889\linewidth-2\tabcolsep\relax}L{\dimexpr 0.1889\linewidth-2\tabcolsep\relax}L{\dimexpr 0.3111\linewidth-2\tabcolsep\relax}L{\dimexpr 0.3111\linewidth-2\tabcolsep\relax}}
+\toprule \thead{From} & \thead{To} & \thead{Carries} & \thead{How} \\ \midrule 
+Pixhawk & mavlink-router on the Pi & MAVLink & TELEM2 cable, 921600 baud \\
+mavlink-router & Mission Planner & Full MAVLink copy, one way. The router drops anything it sends back & Wi-Fi, UDP port 14550 \\
+mavlink-router & GCS & Full MAVLink, both ways & Wi-Fi, UDP ports 14561, 14562, 14563 \\
+mavlink-router & Drone program & Full MAVLink, both ways & Inside the Pi, UDP port 14540 \\
+Drone Wi-Fi sender & GCS & Video and pictures & Wi-Fi, WebSocket on port 8000 \\
+GCS & Drone program & Short messages, both ways & USB, LoRa, USB \\
+GCS & Drone program & The same short messages, both ways & Wi-Fi, WebSocket on port 8000, separate from the video connection \\
+GCS & Browser screen & Live updates and buttons & http://localhost:8000 \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+
+
+The laptop and Mission Planner use other MAVLink IDs than the Pi. Only the Pi's heartbeat counts for the Pixhawk's failsafe. On the ground the GCS may command the Pixhawk. From launch until the drone is disarmed, only the Pi does.
+
+\subsection{Shared files}
+
+These files sit in \code{shared/}. \code{logger.py} is there too and writes everything to a log file.
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.36\linewidth-2\tabcolsep\relax}L{\dimexpr 0.64\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Function} & \thead{What it does} \\ \midrule 
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{messages.py}}\quad Our message formats}\\
+\code{pack\allowbreak(message)} & Turns a message into a few bytes for LoRa \\
+\code{unpack\allowbreak(data)} & Turns the bytes back, and rejects damaged ones \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{geo.py}}\quad Map geometry}\\
+\code{to\_\allowbreak{}metres\allowbreak(lat, lon)} & Converts GPS into metres from the pad \\
+\code{to\_\allowbreak{}gps\allowbreak(x, y)} & Converts metres back into GPS \\
+\code{distance\allowbreak(a, b)} & Distance between two points \\
+\code{is\_\allowbreak{}inside\allowbreak(path, fence)} & True if a whole path stays inside the fence. Used for every path we plan \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{links.py}}\quad Both radio links as one}\\
+\code{send\allowbreak(message)} & Sends the same numbered message over LoRa and Wi-Fi \\
+\code{receive\allowbreak()} & Returns each message once, whichever link brought it first \\
+\code{queue\_\allowbreak{}until\_\allowbreak{}confirmed\allowbreak(message)} & Repeats until the other side confirms on either link \\
+\code{both\_\allowbreak{}lost\allowbreak()} & True only when neither link has worked for the time limit \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{lora\_\allowbreak{}link.py}}\quad The LoRa board on USB}\\
+\code{send\allowbreak(message)} & Sends to the LoRa board over USB \\
+\code{receive\allowbreak()} & Returns any message that has arrived \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{camera\_\allowbreak{}math.py}}\quad Pixels to metres}\\
+\code{pixel\_\allowbreak{}to\_\allowbreak{}metres\allowbreak(x, y, height, tilt)} & How far right and ahead a point in the image is. Used by the GCS for geotags and by the X8 for centring \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{settings.py}}\quad Reads the files in config/}\\
+\code{load\_\allowbreak{}settings\allowbreak(file)} & Reads heights, speeds, limits and drone numbers \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+
+
+\subsection{GCS files}
+
+The GCS is one Python program with several jobs side by side. Nothing in its main loop may wait. ``Wait for confirmation'' means that it queues the message, carries on, and acts when the answer arrives. Every change is saved to disk before anything acts on it.
+
+\begingroup\small
+\needspace{8\baselineskip}\begin{longtable}{L{\dimexpr 0.36\linewidth-2\tabcolsep\relax}L{\dimexpr 0.64\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Function} & \thead{What it does} \\ \midrule \endhead
+\bottomrule \endfoot
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{run.py}}\quad The file the operator starts}\\*
+\code{run\allowbreak()} & Starts \code{main.py} and restarts it after a crash, so the operator does not have to \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{main.py}}\quad The main loop}\\*
+\code{main\allowbreak()} & Starts everything and runs the loop \\
+\code{recover\allowbreak()} & After a restart: asks every drone for its full state before giving any order \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{kml\_\allowbreak{}loader.py}}\quad Reads the boundary}\\*
+\code{load\_\allowbreak{}kml\allowbreak(file)} & Reads the boundary points \\
+\code{check\_\allowbreak{}boundary\allowbreak(boundary, pad)} & Checks it is closed, about 10 ha, and contains the pad \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{planner.py}}\quad Turns the area into a plan}\\*
+\code{make\_\allowbreak{}geofence\allowbreak(boundary)} & Shrinks the boundary by about 3 m \\
+\code{split\_\allowbreak{}sectors\allowbreak(boundary, pad)} & Cuts the area into two equal halves through the pad \\
+\code{make\_\allowbreak{}strips\allowbreak(sector)} & Makes numbered strips 19 m apart, at the best angle, ending 5 m inside the boundary \\
+\code{strips\_\allowbreak{}to\_\allowbreak{}mission\allowbreak(strips, height, speed)} & Builds one complete Auto mission: take off, set speed, this scout's strips, hover, then the other sector's strips. It is saved on the Pixhawk, which flies it without any link \\
+\code{setup\_\allowbreak{}data\allowbreak()} & Pad origin, strip table, heights, limits and program version, with a check code. Sent to every Pi \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{mavlink\_\allowbreak{}link.py}}\quad Talks to the Pixhawks over Wi-Fi}\\*
+\code{connect\allowbreak(drone)} & Opens the Wi-Fi connection to one drone \\
+\code{read\_\allowbreak{}status\allowbreak(drone)} & Position, battery, mode and errors \\
+\code{clear\_\allowbreak{}old\_\allowbreak{}plans\allowbreak(drone)} & Deletes the old fence and mission \\
+\code{upload\_\allowbreak{}fence\allowbreak(drone, fence)} & Sends the geofence \\
+\code{upload\_\allowbreak{}mission\allowbreak(drone, mission)} & Sends the strips \\
+\code{verify\allowbreak(drone, fence, mission)} & Reads both back and compares, and compares the check code of the setup data \\
+\code{check\_\allowbreak{}settings\allowbreak(drone)} & Checks the Pixhawk settings in this document \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{mission\_\allowbreak{}state.py}}\quad The one copy of the mission state}\\*
+\code{update\allowbreak(change)} & Keeps the state of drones, strips and survivors \\
+\code{save\allowbreak()} and \code{load\allowbreak()} & Writes it to a new file and then swaps it in, so a crash never leaves half a file \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{mission\_\allowbreak{}control.py}}\quad Start, launch, finish and emergency}\\*
+\code{ready\_\allowbreak{}check\allowbreak()} & Checks every item for each drone. Unlocks Start when at least one scout is ready \\
+\code{start\_\allowbreak{}mission\allowbreak()} & Starts the mission clock and launches the scouts in order \\
+\code{launch\allowbreak(drone)} & Sends ``launch'' and follows the drone through the launch states \\
+\code{has\_\allowbreak{}left\_\allowbreak{}pad\allowbreak(drone)} & True once the drone is at full height and at least 15 m from the pad \\
+\code{launch\_\allowbreak{}result\allowbreak(drone)} & Clear, not launched, or unknown. Unknown blocks the pad for 60 s \\
+\code{late\_\allowbreak{}launch\allowbreak(drone)} & Checks a fixed drone again, gives it the strips still left, and launches it \\
+\code{time\_\allowbreak{}left\allowbreak(drone)} & Time until this drone must be at its waiting point, at 26:00 \\
+\code{finish\_\allowbreak{}mission\allowbreak()} & Sends everyone home when the work is done \\
+\code{return\_\allowbreak{}all\allowbreak()} and \code{land\_\allowbreak{}all\_\allowbreak{}now\allowbreak()} & The emergency commands \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{radio\_\allowbreak{}schedule.py}}\quad Whose turn it is on LoRa}\\*
+\code{poll\_\allowbreak{}drones\allowbreak()} & Asks each drone in turn over LoRa \\
+\code{check\_\allowbreak{}lost\allowbreak(drone)} & Marks a drone as lost only when it answers on neither link \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{strip\_\allowbreak{}manager.py}}\quad Who flies which strip}\\*
+\code{mark\_\allowbreak{}strip\allowbreak(number, status)} & Waiting, flying or done \\
+\code{help\_\allowbreak{}other\_\allowbreak{}scout\allowbreak(helper)} & Picks the farthest strip that is free or can be taken \\
+\code{send\_\allowbreak{}list\allowbreak(scout)} & Sends a scout its complete list of strip numbers with a new plan number \\
+\code{check\_\allowbreak{}plan\allowbreak(scout)} & Compares the plan number in the scout's status with the one sent, and only then changes who owns a strip \\
+\code{free\_\allowbreak{}strips\allowbreak(drone)} & Frees all unfinished strips of a scout that landed or was lost \\
+\code{enough\_\allowbreak{}battery\allowbreak(drone, strip)} & Checks it can fly the strip and still return \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{image\_\allowbreak{}receiver.py}}\quad Pictures and video from the drones}\\*
+\code{receive\_\allowbreak{}images\allowbreak()} & Saves detection and proof pictures \\
+\code{show\_\allowbreak{}video\allowbreak(drone)} & Passes the live video to the screen \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{geotag.py}}\quad Where the person is}\\*
+\code{pixel\_\allowbreak{}to\_\allowbreak{}gps\allowbreak(report)} & Works out where the person is \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{survivors.py}}\quad The survivor list}\\*
+\code{add\_\allowbreak{}report\allowbreak(report)} & Main entry for every detection \\
+\code{is\_\allowbreak{}possible\allowbreak(position)} & Rejects points outside the area or near the pad \\
+\code{check\_\allowbreak{}image\allowbreak(image)} & Runs a bigger detection model \\
+\code{find\_\allowbreak{}match\allowbreak(position)} & Finds a survivor already known within about 5 m \\
+\code{merge\allowbreak(survivor, report)} & Joins a repeat sighting and improves the position \\
+\code{set\_\allowbreak{}status\allowbreak(id, status)} & How sure we are: New, Confirmed or Doubtful \\
+\code{set\_\allowbreak{}job\allowbreak(id, job)} & Where the kit is: Open, Queued, Active, Delivered, NotFound or Unknown \\
+\code{add\_\allowbreak{}extra\_\allowbreak{}person\allowbreak(report)} & Adds someone the X8 saw who was not on the list \\
+\code{set\_\allowbreak{}final\_\allowbreak{}position\allowbreak(id, gps)} & Uses the X8's position once it is centred \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{dispatcher.py}}\quad What the X8 does next}\\*
+\code{decide\allowbreak()} & Runs whenever something changes, and picks the X8's next action \\
+\code{send\_\allowbreak{}targets\allowbreak(list)} & Sends the next 3 targets with a list number \\
+\code{kits\_\allowbreak{}loaded\allowbreak()} & Called by the ``Loaded, launch'' button after a reload \\
+\code{best\_\allowbreak{}route\allowbreak(x8, survivors)} & Shortest route, doubtful ones last \\
+\code{should\_\allowbreak{}switch\allowbreak(old, new)} & Changes target only if it saves enough distance \\
+\code{needs\_\allowbreak{}reload\allowbreak(kits, waiting)} & Decides when to go back to the pad \\
+\code{hover\_\allowbreak{}or\_\allowbreak{}return\allowbreak(waiting\_\allowbreak{}time)} & Applies the hover limit \\
+\code{can\_\allowbreak{}reach\_\allowbreak{}and\_\allowbreak{}return\allowbreak(target)} & Checks battery, kits and time. Runs for every target before it is sent \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{pad.py}}\quad Who may use the pad}\\*
+\code{take\allowbreak(drone, why)} and \code{free\allowbreak()} & One user at a time: launching, landing or loading \\
+\code{next\_\allowbreak{}to\_\allowbreak{}land\allowbreak()} & X8 first, then lowest battery \\
+\code{safe\_\allowbreak{}to\_\allowbreak{}load\allowbreak()} & True if the X8 is disarmed and no scout is due within 2 minutes \\
+\code{block\allowbreak(drone)} & A Pixhawk is returning by itself: sounds the alarm if someone is loading, and tells a drone above 10 m to hold \\
+\code{lost\_\allowbreak{}minute\allowbreak(drone)} & Keeps a lost drone's landing minute free \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{mission\_\allowbreak{}planner\_\allowbreak{}bridge.py}}\quad Keeps Mission Planner fed}\\*
+\code{forward\allowbreak(status)} & Feeds LoRa status to Mission Planner if Wi-Fi drops \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{screen/\allowbreak{}server.py}}\quad The browser screen}\\*
+\code{run\_\allowbreak{}screen\allowbreak()} & Serves the map, video and status page \\
+\end{longtable}\endgroup
+
+
+The browser screen also needs \code{index.html}, \code{app.js}, \code{style.css} and a local copy of the Leaflet map library. Its look is not designed yet. During flight it has four buttons: Return all, Land all now, Launch (only for a drone that was fixed) and Loaded, launch.
+
+\subsection{Drone files}
+
+The drone program runs as three processes, so slow image or Wi-Fi work never delays an order.
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.2826\linewidth-2\tabcolsep\relax}L{\dimexpr 0.7174\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Process} & \thead{What it does} \\ \midrule 
+Control (\code{main.py}) & Messages on both links, Pixhawk, failsafes, and the scout or X8 logic \\
+Vision (\code{vision.py}) & Owns the camera. Runs the detector or the landing comparison, whichever control asks for \\
+Sender (\code{wifi\_\allowbreak{}sender.py}) & Video and pictures. Drops old video frames when Wi-Fi is slow \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+
+
+Control tells vision what to do in each drone state. It repeats the job every second, so a restarted vision process always gets the right one.
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.5556\linewidth-2\tabcolsep\relax}L{\dimexpr 0.4444\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Drone state} & \thead{Vision job} \\ \midrule 
+TakingOff & Save takeoff pictures \\
+Searching & Detect \\
+Looking, Centring, Dropping & Centre \\
+Landing, Returning & Landing comparison \\
+All others & Idle \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+
+
+\begingroup\small
+\needspace{8\baselineskip}\begin{longtable}{L{\dimexpr 0.36\linewidth-2\tabcolsep\relax}L{\dimexpr 0.64\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Function} & \thead{What it does} \\ \midrule \endhead
+\bottomrule \endfoot
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{main.py}}\quad The main loop}\\*
+\code{main\allowbreak()} & Reads the role and starts the scout or X8 part \\
+\code{find\_\allowbreak{}state\allowbreak()} & At start, works out from the Pixhawk whether the drone is on the ground, searching, waiting or returning \\
+\code{choose\_\allowbreak{}action\allowbreak()} & Picks what to do from the interrupt table \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{pixhawk.py}}\quad Talks to the Pixhawk over the cable}\\*
+\code{connect\allowbreak()} & Connects through mavlink-router \\
+\code{position\_\allowbreak{}at\allowbreak(time)} & GPS, height, heading and tilt when an image was taken \\
+\code{start\_\allowbreak{}saved\_\allowbreak{}mission\allowbreak()} & Arms in Auto mode, so the scout flies its saved mission \\
+\code{arm\allowbreak()}, \code{take\_\allowbreak{}off\allowbreak(height)}, \code{return\_\allowbreak{}home\allowbreak()} & Basic commands, used by the X8 in Guided mode \\
+\code{go\_\allowbreak{}to\allowbreak(gps, height)} & Guided flight, mainly for the X8 \\
+\code{move\_\allowbreak{}by\allowbreak(right, forward)} & Small corrections \\
+\code{jump\_\allowbreak{}to\_\allowbreak{}strip\allowbreak(number)} & Tells the Pixhawk which stored strip comes next \\
+\code{pilot\_\allowbreak{}has\_\allowbreak{}control\allowbreak()} & True once the safety pilot switched to Loiter, AltHold or Stabilize. Stays true until disarmed \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{camera.py}}\quad The webcam}\\*
+\code{newest\_\allowbreak{}image\allowbreak()} & Latest image with its time, skipping old ones \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{vision.py}}\quad The vision process}\\*
+\code{run\_\allowbreak{}vision\allowbreak()} & Runs the camera and the job control asks for, in its own process \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{detector.py}}\quad The detection model}\\*
+\code{find\_\allowbreak{}people\allowbreak(image)} & Runs YOLO26n \\
+\code{seen\_\allowbreak{}twice\allowbreak(people)} & Reports only people seen in at least 2 images \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{wifi\_\allowbreak{}sender.py}}\quad The sender process}\\*
+\code{send\_\allowbreak{}video\allowbreak(image)} & Live video to the GCS \\
+\code{send\_\allowbreak{}image\allowbreak(id, image)} & Detection and proof pictures, saved if Wi-Fi is down \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{radio.py}}\quad Handles orders from the GCS}\\*
+\code{handle\_\allowbreak{}message\allowbreak(message)} & Acts on each GCS command \\
+\code{send\_\allowbreak{}status\allowbreak()} & Short status when asked \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{scout.py}}\quad Scout behaviour}\\*
+\code{run\_\allowbreak{}scout\allowbreak()} & Detects while the Pixhawk flies the strips \\
+\code{report\_\allowbreak{}person\allowbreak(person)} & Sends the detection message at the second sighting \\
+\code{improve\_\allowbreak{}report\allowbreak(person)} & Sends a better sighting of the same person, with the same ID \\
+\code{is\_\allowbreak{}turning\allowbreak()} & True when tilted more than 15 degrees or turning fast, so the image is ignored \\
+\code{report\_\allowbreak{}strip\allowbreak(number)} & Tells the GCS a strip is done or was missed \\
+\code{strip\_\allowbreak{}was\_\allowbreak{}covered\allowbreak(number)} & Marks the ground each used image showed, and checks that the whole strip was seen at least twice \\
+\code{set\_\allowbreak{}strip\_\allowbreak{}list\allowbreak(list, plan)} & Stores the new list. At the end of each strip, the next one on it is flown \\
+\code{save\_\allowbreak{}counter\allowbreak()} & Keeps the survivor counter on disk, so a number is never used twice \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{carrier.py}}\quad X8 behaviour}\\*
+\code{run\_\allowbreak{}carrier\allowbreak()} & The X8's main loop \\
+\code{follow\_\allowbreak{}targets\allowbreak()} & Flies to the first target on the newest list \\
+\code{report\_\allowbreak{}stage\allowbreak(stage)} & Tells the GCS: flying, searching, descending, delivered, returning, landed \\
+\code{search\_\allowbreak{}around\allowbreak(point)} & Small search if nobody is visible \\
+\code{deliver\allowbreak(target)} & Runs one whole delivery by calling the functions below \\
+\code{wait\_\allowbreak{}until\_\allowbreak{}steady\allowbreak()} & Waits for low speed and tilt before each picture \\
+\code{centre\_\allowbreak{}over\_\allowbreak{}person\allowbreak(limit)} & Hover, picture, calculate, move, repeat until within the limit \\
+\code{come\_\allowbreak{}down\_\allowbreak{}in\_\allowbreak{}stages\allowbreak()} & 20 m, 10 m, then 3 to 4 m \\
+\code{side\_\allowbreak{}step\allowbreak(box)} & Moves about 0.5 m beside the person, across the short side of the body \\
+\code{kit\_\allowbreak{}fell\allowbreak(before, after)} & Compares pictures to check the kit left the X8 \\
+\code{take\_\allowbreak{}proof\allowbreak()} & Pictures at drop height and about 8 m \\
+\code{already\_\allowbreak{}served\allowbreak(position)} & True within 2 m of a place that got a kit \\
+\code{save\_\allowbreak{}drop\allowbreak(id)} & Saves ``about to drop'' and the result, so a restart never causes a second kit \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{kit\_\allowbreak{}release.py}}\quad The release mechanism}\\*
+\code{drop\_\allowbreak{}kit\allowbreak()} & Releases one kit and counts it. Placeholder for now. A small switch in the mechanism should confirm the release \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{landing.py}}\quad Landing by picture}\\*
+\code{save\_\allowbreak{}takeoff\_\allowbreak{}pictures\allowbreak()} & Saves pictures while climbing \\
+\code{link\_\allowbreak{}takeoff\_\allowbreak{}pictures\allowbreak()} & Works out how far the drone drifted during the climb, so every picture points to the same spot \\
+\code{pick\_\allowbreak{}picture\allowbreak(height)} & Chooses the saved picture nearest the current height \\
+\code{compare\allowbreak(live, saved)} & Finds how far off the drone is, and how sure it is \\
+\code{guide\_\allowbreak{}landing\allowbreak()} & Sends the offset and distance to the Pixhawk, which does the landing and any retry \\
+\code{my\_\allowbreak{}minute\allowbreak()} & True in the first 10 s of this drone's own landing minute, by GPS time \\
+\rowcolor{band}\multicolumn{2}{@{\hspace{\tabcolsep}}L{\dimexpr\linewidth-2\tabcolsep\relax}}{\textbf{\code{failsafe.py}}\quad Watches links, battery and our own program}\\*
+\code{watch\_\allowbreak{}gcs\allowbreak()} & Returns home only when both links have been silent for the time limit \\
+\code{early\_\allowbreak{}return\allowbreak()} & True when the battery only just covers waiting, flying home and landing above 20\% \\
+\code{watch\_\allowbreak{}program\allowbreak()} & Restarts a part that stops working \\
+\end{longtable}\endgroup
+
+
+The Pixhawk handles low battery, the geofence and the loss of the Pi by itself, so these work even if our program crashes.
+
+\subsection{Configuration, models, simulator and tests}
+
+\par\noindent \begin{tabular}{L{0.32\linewidth}L{0.62\linewidth}}
+\toprule \thead{File or folder} & \thead{What it is for} \\ \midrule 
+\code{config/mission.yaml} & Heights, speeds, margins, waiting times and limits for the whole system. \\
+\code{config/drone\_9inch.yaml}, \code{drone\_7inch.yaml}, \code{drone\_x8.yaml} & Weight, power, battery and role of each drone. Written, from the propulsion reports. \\
+\code{config/mavlink-router.conf} & Where the MAVLink stream goes. Mission Planner gets a one-way copy. \\
+\code{config/pixhawk/} & ArduPilot settings for each drone. \\
+\code{models/} & Trained detection models. \\
+\code{sim/mission\_sim.py} & Simulates timing and battery for whole missions. Written. \\
+\code{tests/} & Automatic tests. \\
+\code{missions/}, \code{logs/} & KML files, and one folder per run with the log, the state, the pictures and the report. \\
+\bottomrule
+\end{tabular}\par\vspace{5pt}
+
+\subsection{Libraries}
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.2778\linewidth-2\tabcolsep\relax}L{\dimexpr 0.1778\linewidth-2\tabcolsep\relax}L{\dimexpr 0.1000\linewidth-2\tabcolsep\relax}L{\dimexpr 0.0778\linewidth-2\tabcolsep\relax}L{\dimexpr 0.3667\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Library} & \thead{Version} & \thead{Laptop} & \thead{Pi} & \thead{Used for} \\ \midrule 
+pymavlink & 2.4 & Yes & Yes & Talking to the Pixhawk \\
+shapely & 2.x & Yes &  & Geofence, sectors, strips \\
+pyserial & 3.5 & Yes & Yes & LoRa board over USB \\
+PyYAML & 6.0 & Yes & Yes & Settings files \\
+numpy & 2.2 & Yes & Yes & Maths \\
+OpenCV & 4.12 & Yes & Yes & Camera, pictures, landing comparison \\
+FastAPI and uvicorn & current & Yes &  & GCS screen \\
+websockets & current & Yes & Yes & Video and pictures over Wi-Fi \\
+Ultralytics & 8.4 or newer & Yes &  & Bigger detection model, training, export \\
+ncnn & current &  & Yes & Running YOLO26n \\
+pytest & current & Yes &  & Automatic tests \\
+Leaflet & 1.9.4 & Yes &  & Map in the browser \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+
+
+\subsection{LoRa and the messages}
+
+One ESP32 board with a LoRa radio sits on the laptop and one on each drone. \code{lora\_bridge.ino} passes bytes between USB and the radio. The same code runs on all four boards, and it makes no decisions.
+
+\begin{enumerate}
+\item On LoRa, the GCS calls one drone at a time. A drone never speaks on LoRa unless it is called. Wi-Fi has no turns.
+\item The call can carry one command. The answer carries the drone's status and can carry one report.
+\item Every command and report has a number. It is repeated on the next turn until the other side confirms that number.
+\item The same number arriving twice is done only once. This is also what makes sending over both links safe.
+\item An abort goes to the front of the queue.
+\end{enumerate}
+
+
+Every message starts with 5 bytes: network, drone, type, session and number. The session goes up by one at every program start and is saved, so numbers from before a restart never clash with new ones.
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.2472\linewidth-2\tabcolsep\relax}L{\dimexpr 0.1348\linewidth-2\tabcolsep\relax}L{\dimexpr 0.4270\linewidth-2\tabcolsep\relax}L{\dimexpr 0.0787\linewidth-2\tabcolsep\relax}L{\dimexpr 0.1124\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Message} & \thead{From, to} & \thead{Contains} & \thead{Bytes} & \thead{Time on air} \\ \midrule 
+Call & GCS to drone & Last number received, link state & 7 & 36 ms \\
+Order: launch, go to waiting point, land, hold, return all, land all, send full state & GCS to drone & Which order & 7 & 36 ms \\
+Kits loaded & GCS to X8 & Number of kits & 7 & 36 ms \\
+Strip list & GCS to scout & Plan number, up to 12 strip numbers & 19 & 51 ms \\
+Targets & GCS to X8 & List number, next 3 survivors with ID and position & 22 & 57 ms \\
+Status & Drone to GCS & Position, height, battery, mode, state, strip or target, plan or list number, kits left, last error, health & 20 & 57 ms \\
+Person found & Scout to GCS & ID, time, confidence, drone position, height, heading, tilt, place in image & 23 & 62 ms \\
+Strip result & Scout to GCS & Strip, done or not covered, percent seen & 8 & 36 ms \\
+Delivery result & X8 to GCS & Survivor ID, result, final position, kits left & 12 & 41 ms \\
+Extra person & X8 to GCS & Number and position of someone who was not on the list & 10 & 41 ms \\
+Full state & Drone to GCS & Plan number, strips done, places served, drop in progress, kits & 22 & 57 ms \\
+Refused & Drone to GCS & Number and reason & 7 & 36 ms \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+
+
+Positions travel as metres from one shared pad origin, in steps of 0.1~m, which needs 4 bytes. The setup data is large and goes over Wi-Fi only, on the ground.
+
+\clearpage
+\section{Data flow}
+
+Figures~\ref{fig:camkit} and~\ref{fig:kml} follow one piece of information from start to end. Figure~\ref{fig:system} shows every program and link at once.
+
+\fig[width=0.60\linewidth]{02}{From a camera image to a delivered kit.}{camkit}
+\fig[width=0.56\linewidth]{03}{From the KML file to the drones, during setup.}{kml}
+\widefig{01}{The whole system. Orders and reports use both links. Video and pictures use Wi-Fi only.}{system}
+\section{State machines}
+
+Each diagram shows the states one thing can be in and what moves it to the next. The interrupts in Section~\ref{tab:int} apply on top of them in every flying state.
+
+\fig[width=0.60\linewidth]{04}{The mission, on the GCS. Finishing stops new work only. Tracking, the pad and saving results keep running until Done.}{smission}
+\clearpage
+\begin{center}\includegraphics[width=\linewidth,height=0.61\textheight,keepaspectratio]{figures/06.pdf}\captionof{figure}{A scout. The numbers are explained below. WaitingToLand includes the flight to the waiting point.}\label{fig:sscout}\end{center}
+\par\noindent{\footnotesize\setlength{\tabcolsep}{3pt}\renewcommand{\arraystretch}{1.1}\begin{minipage}[t]{0.495\linewidth}\vspace{0pt}\begin{tabular}{@{}r L{0.46\linewidth}L{0.42\linewidth}@{}}\toprule & \thead{From, to} & \thead{When} \\ \midrule
+1 & Starting to NotReady & on the ground \\
+2 & Starting to Searching & flying in Auto \\
+3 & Starting to WaitingToLand & flying in Guided \\
+4 & Starting to Returning & Pixhawk is returning \\
+5 & NotReady to Ready & all checks pass \\
+6 & Ready to NotReady & a check fails \\
+7 & Ready to TakingOff & Launch received \\
+8 & TakingOff to Locked & did not arm after 2 tries \\
+9 & TakingOff to Searching & at search height \\
+10 & Searching to NoStrips & own list is finished \\
+11 & NoStrips to Searching & new list received \\
+\bottomrule\end{tabular}\end{minipage}\hfill \begin{minipage}[t]{0.495\linewidth}\vspace{0pt}\begin{tabular}{@{}r L{0.46\linewidth}L{0.42\linewidth}@{}}\toprule & \thead{From, to} & \thead{When} \\ \midrule
+12 & NoStrips to WaitingToLand & no more work, or 60 s passed \\
+13 & Searching to WaitingToLand & told to return, early battery return, or links lost \\
+14 & WaitingToLand to Searching & new list received \\
+15 & WaitingToLand to Landing & permission, or its own minute if links are lost \\
+16 & Landing to WaitingToLand & told to hold, above 10 m \\
+17 & Searching to Returning & Pixhawk returns by itself \\
+18 & Returning to WaitingToLand & Pi is back and battery is fine \\
+19 & Returning to Landed & disarmed \\
+20 & Landing to Landed & disarmed \\
+21 & Landed to NotReady & late launch \\
+22 & Locked to NotReady & fixed \\
+\bottomrule\end{tabular}\end{minipage}\hfill }\par
+
+\widefig{05}{The launch of one drone, on the GCS. The pad stays blocked from Sent until Clear, NotLaunched or AssumedFlying.}{slaunch}
+\clearpage
+\begin{center}\includegraphics[width=\linewidth,height=0.61\textheight,keepaspectratio]{figures/07.pdf}\captionof{figure}{The X8. The numbers are explained below. Figure~\ref{fig:sdeliver} shows what happens inside Delivering.}\label{fig:sx8}\end{center}
+\par\noindent{\footnotesize\setlength{\tabcolsep}{3pt}\renewcommand{\arraystretch}{1.1}\begin{minipage}[t]{0.495\linewidth}\vspace{0pt}\begin{tabular}{@{}r L{0.46\linewidth}L{0.42\linewidth}@{}}\toprule & \thead{From, to} & \thead{When} \\ \midrule
+1 & Starting to NotReady & on the ground \\
+2 & Starting to WaitingToLand & flying in Guided \\
+3 & Starting to Returning & Pixhawk is returning \\
+4 & NotReady to Ready & checks pass and kits loaded \\
+5 & Ready to TakingOff & Launch received \\
+6 & TakingOff to Locked & did not arm after 2 tries \\
+7 & TakingOff to Flying & at 20 m \\
+8 & Flying to Delivering & at target \\
+9 & Flying to Hovering & target list empty \\
+10 & Hovering to Flying & new targets \\
+11 & Hovering to WaitingToLand & hover limit ended or told to return \\
+12 & Delivering to Flying & at 20 m, result sent \\
+\bottomrule\end{tabular}\end{minipage}\hfill \begin{minipage}[t]{0.495\linewidth}\vspace{0pt}\begin{tabular}{@{}r L{0.46\linewidth}L{0.42\linewidth}@{}}\toprule & \thead{From, to} & \thead{When} \\ \midrule
+13 & Flying to WaitingToLand & told to return, early battery return, or links lost \\
+14 & WaitingToLand to Flying & new targets, kits left and battery fine \\
+15 & WaitingToLand to Landing & permission, or its own minute if links are lost \\
+16 & Landing to WaitingToLand & told to hold, above 10 m \\
+17 & Flying to Returning & Pixhawk returns by itself \\
+18 & Returning to WaitingToLand & Pi is back and battery is fine \\
+19 & Returning to Landed & disarmed \\
+20 & Landing to Landed & disarmed \\
+21 & Landed to Loading & GCS says safe to load \\
+22 & Loading to Ready & Loaded, launch pressed and checks pass \\
+23 & Locked to NotReady & fixed \\
+\bottomrule\end{tabular}\end{minipage}\hfill }\par
+
+\clearpage
+\fig[width=0.45\linewidth]{08}{Inside Delivering, on the X8. New targets wait until it ends.}{sdeliver}
+\fig[width=0.92\linewidth]{09}{One strip. Nobody owns it until its scout is flying. A strip in Removing waits for the scout's own status.}{sstrip}
+\fig[width=0.45\linewidth]{10}{How sure we are that a survivor is real.}{ssure}
+\fig[width=0.74\linewidth]{11}{Where a survivor's kit is. After two failed tries the survivor goes to the end of the list.}{skit}
+
+
+\widefig{12}{The pad, on the GCS. Only one drone, or one person, uses it at a time.}{spad}
+
+\clearpage
+\section{Control flow}
+
+\fig[height=0.62\textheight]{13}{The GCS mission loop. Recall and the time limit skip new work, but never the pad.}{cgcs}
+\fig[height=0.62\textheight]{14}{The drone control loop, 20 times a second. The heartbeat is the last step, so it stops if anything before it hangs.}{cdrone}
+\fig[width=\linewidth]{15}{\code{decide()}, which picks the X8's next action. ``In time'' means back at its waiting point by 26:00.}{cdecide}
+\fig[width=\linewidth]{16}{Centring and dropping.}{cdrop}
+\fig[width=0.95\linewidth]{17}{Who gets the pad.}{cpad}
+\clearpage
+\subsection{Who says what, in order}
+
+Every message goes over both links unless it says Wi-Fi.
+
+\fig[width=0.92\linewidth]{18}{Launch.}{qlaunch}
+\fig[width=0.85\linewidth]{19}{Moving a strip from one scout to the other.}{qstrip}
+\fig[width=0.80\linewidth]{20}{From a detection to a delivery.}{qdeliver}
+\fig[width=0.72\linewidth]{21}{Landing.}{qland}
+\fig[width=0.72\linewidth]{22}{Reloading the X8.}{qreload}
+
+\clearpage
+\section{When something goes wrong}
+
+\subsection{Interrupts, highest first}\label{tab:int}
+One function, \code{choose\_action()}, uses this table. A higher row always wins. A drone that is landing and already below 10~m keeps landing, except for rows 1 and 2.
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.0455\linewidth-2\tabcolsep\relax}L{\dimexpr 0.2727\linewidth-2\tabcolsep\relax}L{\dimexpr 0.1591\linewidth-2\tabcolsep\relax}L{\dimexpr 0.3295\linewidth-2\tabcolsep\relax}L{\dimexpr 0.1932\linewidth-2\tabcolsep\relax}}
+\toprule \thead{\#} & \thead{Interrupt} & \thead{Who acts} & \thead{What happens} & \thead{During a kit drop} \\ \midrule 
+1 & Safety pilot takes over (Loiter, AltHold or Stabilize) & Pilot & Pi sends no flight or drop orders until the drone has landed and disarmed & Stops the drop \\
+2 & Land all now & Drone program & Lands where it is & Stops the drop \\
+3 & Battery critical & Pixhawk & Lands where it is & Stops the drop \\
+4 & Battery low, or fence touched & Pixhawk & Returns and lands at once & Stops the drop \\
+5 & Pi heartbeat lost for 5 s & Pixhawk & Returns and lands at once & Stops the drop \\
+6 & Return all & Drone program & Goes to its waiting point & Finishes only if the kit is being released \\
+7 & Early battery return & Drone program & Goes to its waiting point & Finishes the delivery first \\
+8 & Both links lost for 30 s & Drone program & Goes to its waiting point, lands in its own minute & Finishes the delivery first \\
+9 & Time limit near & GCS & Same as Return all & Finishes the delivery first \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+
+
+\subsection{Failures}
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.2391\linewidth-2\tabcolsep\relax}L{\dimexpr 0.2065\linewidth-2\tabcolsep\relax}L{\dimexpr 0.5543\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Failure} & \thead{Noticed by} & \thead{What happens} \\ \midrule 
+Only Wi-Fi lost & Both sides & Mission continues over LoRa. Pictures are kept and sent later \\
+Only LoRa lost & Both sides & Mission continues over Wi-Fi. The screen shows a warning \\
+Both links lost, short & Both sides & Messages repeat until confirmed \\
+Both links lost for 30 s & Drone and GCS & Drone goes to its waiting point and lands in its own minute. GCS keeps that minute free and gives its strips away \\
+GCS program crashes & Small starter program & Restarts it at once. Recovering asks every drone for its full state \\
+Laptop dies & Drones & Same as both links lost for 30 s \\
+Vision crashes & Control process & Restarted and given its job again. Ground it missed counts as not covered \\
+Control process or Pi crashes & Pixhawk & Returns home after 5 s without a heartbeat. If the Pi comes back in the air, it goes to its waiting point and can work again \\
+Early battery level & Drone program & Goes home while it can still wait for its turn \\
+Low battery or fence touched & Pixhawk & Returns and lands at once. Pad is Blocked, others hold \\
+GPS poor & Pixhawk & Its own failsafe. GCS treats the drone as returning \\
+Safety pilot takes over & Drone program & Pi stops giving orders. Pad is Blocked when it comes near \\
+Drone silent during launch & GCS & Pad is Blocked for 60 s, then the next drone launches \\
+26:00 reached & GCS & Every drone is already at its waiting point, so three landings fit before 30:00 \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+
+
+\section{Timing}\label{sec:time}
+
+\subsection{The mission clock}
+
+\par\noindent \begin{tabular}{L{0.16\linewidth}L{0.78\linewidth}}
+\toprule \thead{Time} & \thead{What must be true} \\ \midrule 
+$-$5:00 to 0:00 & Setup. At most two people. Step 1 and the ready check have to fit in here. \\
+0:00 & Start pressed. \\
+about 0:18 & The 9-inch scout is clear of the pad and the 7-inch scout launches. \\
+about 0:55 & The X8 launches at the first confirmed survivor. Between 0:30 and 2:20 in 8 of 10 simulated layouts. \\
+about 8:40 & Search finished with both scouts. With one scout, about 17:00. \\
+15:00 & Target for the end of the mission. The rules give 50 points for finishing in half the time. \\
+26:00 & Every drone is at its waiting point, whatever is left to do. \\
+26:00 to about 28:30 & Three landings, one after the other. \\
+30:00 & Hard limit in the rules. \\
+\bottomrule
+\end{tabular}\par\vspace{5pt}
+
+\subsection{Time for each step}
+
+\par\noindent \begin{tabular}{L{0.21\linewidth}L{0.16\linewidth}L{0.17\linewidth}L{0.36\linewidth}}
+\toprule \thead{Step} & \thead{Expected} & \thead{Limit} & \thead{What sets it} \\ \midrule 
+1 Load and upload & not measured & 5 min & Setup time in the rules. Rehearse it with a stopwatch. \\
+2 Launch, per scout & 15 to 18 s & 40 s, then told to land & Climb at 2.5~m/s: 12~s to 30~m, 10~s to 25~m. Then 15~m sideways. \\
+2 Launch, X8 & about 12 s & 40 s, then told to land & 8~s to 20~m, then clear of the pad. \\
+3 One strip & 40 s, plus 6 s to turn & none & 240~m at 6~m/s. Each sector has 11 strips in the reference arena. \\
+3 Waiting for a strip & 0 s & 60 s & Then the scout goes to its waiting point. \\
+4 Two sightings & 0.5 to 1 s & 2.3 s in view & At least 2 images per second. \\
+4 Report over LoRa & under 1 s & repeats until confirmed & About 2~s if it needs three tries. \\
+5 Picture check & about 1 s, to be measured & 3 s & After that the report counts as Confirmed. \\
+6 New decision & under 0.2 s & 0.2 s loop & Up to about 30,000 routes with 10 survivors. \\
+6 Hovering with kits & 0 s & 60 s & Then the X8 goes back to the pad. \\
+6 Reload & 55 s & no scout due within 2 min & 45~s to swap the magazine (assumed) and a 10~s countdown. \\
+7 One delivery & 46 s, 66 s with a search & 90 s & See below. Aim: 35~s. \\
+8 One landing & 40 to 46 s & 50 s & From the waiting point. If tests take longer, the landing minutes become 90~s. \\
+8 Waiting to land & 0 to 80 s & 2 min scouts, 30 s X8 & Battery kept for it. \\
+\bottomrule
+\end{tabular}\par\vspace{5pt}
+
+\subsection{Inside one delivery}
+
+\par\noindent \begin{tabular}{L{0.62\linewidth}L{0.14\linewidth}L{0.14\linewidth}}
+\toprule \thead{Part} & \thead{Time} & \thead{Total} \\ \midrule 
+Look for the person from 20 m & 3 s & 3 s \\
+Centre at 20 m to 1.5 m & 8 s & 11 s \\
+Come down to 10 m and centre to 0.7 m & 10 s & 21 s \\
+Come down to 3.5 m and centre to 0.3 m & 12 s & 33 s \\
+Side step & 3 s & 36 s \\
+Drop one kit & 1 s & 37 s \\
+Pictures and check & 2 s & 39 s \\
+Climb to 20 m and report & 7 s & 46 s \\
+\bottomrule
+\end{tabular}\par\vspace{5pt}
+
+\subsection{How often things run, and how long we wait}
+
+\par\noindent \begin{tabular}{L{0.42\linewidth}L{0.18\linewidth}L{0.32\linewidth}}
+\toprule \thead{What} & \thead{Time} & \thead{Then} \\ \midrule 
+Drone control loop & every 0.05 s & \\
+GCS mission loop & every 0.2 s or at a change & \\
+LoRa round of all three drones & 0.35 s quiet, 0.6 s busy & \\
+Vision job repeated & every 1 s & \\
+Both links silent & 3 s & The screen shows ``link weak'' \\
+Pi heartbeat missing at the Pixhawk & 5 s & The Pixhawk returns and lands \\
+No answer during a launch & 10 s & State Unknown, pad blocked \\
+State Unknown & 60 s & The next drone may launch \\
+GCS recovering after a crash & at most 15 s & Carries on with the drones that answered \\
+Both links silent & 30 s & The drone goes to its waiting point \\
+Landing minute without links & one minute in three & Start only in its first 10 s \\
+Countdown before a late launch or after loading & 10 s & Launch \\
+\bottomrule
+\end{tabular}\par\vspace{5pt}
+
+\section{The drones}
+
+All numbers come from the three propulsion reports of 16 and 20 December 2026. They are calculated from motor bench data. The 9-inch values use a similar Hobbywing motor, because JRC publishes no data for its own.
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.3077\linewidth-2\tabcolsep\relax}L{\dimexpr 0.2308\linewidth-2\tabcolsep\relax}L{\dimexpr 0.2308\linewidth-2\tabcolsep\relax}L{\dimexpr 0.2308\linewidth-2\tabcolsep\relax}}
+\toprule \thead{} & \thead{9-inch scout} & \thead{7-inch scout} & \thead{X8 carrier} \\ \midrule 
+Weight, battery included & 3.3 kg & 3.3 kg & 11.0 kg with 5 kits \\
+Motor & JRC 2812 900KV & iFlight XING 2806.5 1300KV & T-Motor MN501-S KV360, 8 of them \\
+Propeller & HQ 9x5x3 & HQ 7x4x3 & T-Motor P18x6.1 \\
+Battery (6S Li-ion) & 20 Ah, 444 Wh & 20 Ah, 444 Wh & 30 Ah, 666 Wh \\
+Hover power & 683 W & 844 W & 1,778 W \\
+Hover throttle & 48\% & 55\% & 60\% \\
+Thrust to weight, nominal / late & 3.3 / 2.6 & 2.4 / 1.9 & 2.3 / 1.85 \\
+Flight time, 20\% left & 26.5 min & 21.5 min & 15.3 min with 5 kits, 17.4 min empty \\
+Highest recommended weight & 5.45 kg & 3.96 kg & 12.8 kg \\
+Search or travel height & 30 m & 25 m & 20 m \\
+2 minutes of waiting costs & 6\% & 7.5\% & 9 to 10.5\% \\
+Landing from its waiting point & about 46 s & about 43 s & about 40 s \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+
+
+Together the drones weigh 17.6~kg with 5 kits loaded. The limit is 25~kg.
+
+\textbf{The scouts have battery to spare.} They finish a normal search with about 69\% and 59\% left. \textbf{The X8 is the limit.} It needs 12 to 14~minutes in the air for 10 survivors and has 15 to 17.
+
+\subsection{Camera}
+
+\par\noindent \begin{tabular}{L{0.40\linewidth}L{0.25\linewidth}L{0.25\linewidth}}
+\toprule \thead{Brio 100, 1280 x 720} & \thead{9-inch, 30 m} & \thead{7-inch, 25 m} \\ \midrule 
+Ground seen, across and along & 29.0 x 16.3 m & 24.2 x 13.6 m \\
+Overlap with strips 19 m apart & 34\% & 21\% \\
+A person stays in view at 6 m/s & 2.7 s & 2.3 s \\
+Size of one pixel on the ground & 2.3 cm & 1.9 cm \\
+\bottomrule
+\end{tabular}\par\vspace{5pt}
+
+\subsection{Battery levels}
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.1222\linewidth-2\tabcolsep\relax}L{\dimexpr 0.2444\linewidth-2\tabcolsep\relax}L{\dimexpr 0.2444\linewidth-2\tabcolsep\relax}L{\dimexpr 0.1444\linewidth-2\tabcolsep\relax}L{\dimexpr 0.2444\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Level} & \thead{Scouts} & \thead{X8} & \thead{Who acts} & \thead{What happens} \\ \midrule 
+Early return & 20\% + way home + 2 min of waiting + landing & 20\% + way home + 30 s of waiting + landing & Our software & Goes to the waiting point and lands in turn \\
+Low & 20\% (4,000 mAh) & 20\% (6,000 mAh) & Pixhawk & Returns and lands at once \\
+Critical & 10\% (2,000 mAh) & 10\% (3,000 mAh) & Pixhawk & Lands where it is \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+
+
+The Pixhawk also uses 19.5~V (low) and 18.0~V (critical) as a backup. The percentages need a calibrated current sensor and a full battery at the start.
+
+\subsection{Pixhawk settings}
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.2841\linewidth-2\tabcolsep\relax}L{\dimexpr 0.1364\linewidth-2\tabcolsep\relax}L{\dimexpr 0.1364\linewidth-2\tabcolsep\relax}L{\dimexpr 0.1364\linewidth-2\tabcolsep\relax}L{\dimexpr 0.3068\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Setting} & \thead{9-inch} & \thead{7-inch} & \thead{X8} & \thead{Why} \\ \midrule 
+\code{MAV\_\allowbreak{}SYSID} & 1 & 2 & 3 & One ID per drone \\
+\code{MAV\_\allowbreak{}GCS\_\allowbreak{}SYSID} & the Pi's ID & the Pi's ID & the Pi's ID & Only the Pi's heartbeat counts \\
+\code{FS\_\allowbreak{}GCS\_\allowbreak{}ENABLE} & 1 & 1 & 1 & Return home if the Pi's heartbeat stops for 5 s \\
+\code{FS\_\allowbreak{}OPTIONS} & 13 & 13 & 13 & Carry on in Auto and Guided if only RC is lost, and never interrupt a landing \\
+\code{AUTO\_\allowbreak{}OPTIONS} & 3 & 3 & not used & Arm and take off in Auto \\
+Return height (\code{RTL\_\allowbreak{}ALT}) & 30 m & 25 m & 20 m & Keeps the height bands \\
+Final return height (\code{RTL\_\allowbreak{}ALT\_\allowbreak{}FINAL}) & 0 & 0 & 0 & Land, do not hover \\
+\code{BATT\_\allowbreak{}LOW\_\allowbreak{}MAH} / \code{BATT\_\allowbreak{}CRT\_\allowbreak{}MAH} & 4000 / 2000 & 4000 / 2000 & 6000 / 3000 & Levels above \\
+\code{BATT\_\allowbreak{}LOW\_\allowbreak{}VOLT} / \code{BATT\_\allowbreak{}CRT\_\allowbreak{}VOLT} & 19.5 / 18.0 & 19.5 / 18.0 & 19.5 / 18.0 & Backup \\
+\code{BATT\_\allowbreak{}FS\_\allowbreak{}LOW\_\allowbreak{}ACT} / \code{BATT\_\allowbreak{}FS\_\allowbreak{}CRT\_\allowbreak{}ACT} & 2 / 1 & 2 / 1 & 2 / 1 & Return / land \\
+\code{FENCE\_\allowbreak{}ACTION} & 1 & 1 & 1 & Return \\
+\code{PLND\_\allowbreak{}ENABLED}, \code{PLND\_\allowbreak{}TYPE} & 1, 1 & 1, 1 & 1, 1 & Landing corrections from the Pi \\
+\code{PLND\_\allowbreak{}STRICT}, \code{PLND\_\allowbreak{}RET\_\allowbreak{}MAX} & 1, 2 & 1, 2 & 1, 2 & The Pixhawk retries twice, then lands normally \\
+\code{MOT\_\allowbreak{}SPIN\_\allowbreak{}MAX} & 0.90 & 0.90 & default & Keeps the current inside the ESC and motor limits \\
+\code{MOT\_\allowbreak{}THST\_\allowbreak{}HOVER}, starting value & 0.48 & 0.55 & 0.60 & Learned in flight \\
+\code{MOT\_\allowbreak{}BAT\_\allowbreak{}VOLT\_\allowbreak{}MAX} / \code{MIN} & 25.2 / 18.0 & 25.2 / 18.0 & 25.2 / 18.0 & Steady thrust as the battery drains \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+
+
+All three drones use the same ArduPilot version, chosen when bench testing starts. Some names differ between versions.
+
+\subsection{What the simulator says}
+
+300 random layouts for each plan, on the 400~x~250~m reference arena. The simulator assumes perfect detection and no wind, so real results will be worse.
+
+\begingroup\small
+\par\noindent \begin{tabular}{L{\dimexpr 0.5275\linewidth-2\tabcolsep\relax}L{\dimexpr 0.1868\linewidth-2\tabcolsep\relax}L{\dimexpr 0.1429\linewidth-2\tabcolsep\relax}L{\dimexpr 0.1429\linewidth-2\tabcolsep\relax}}
+\toprule \thead{Plan, 10 survivors} & \thead{All kits delivered} & \thead{Average end} & \thead{Under 15 min} \\ \midrule 
+As written: 46 s per delivery, X8 at 8 m/s & 80\% of runs & 16.3 min & 14\% \\
+As written, battery swapped with the kits when needed & 100\% & 16.9 min & 14\% \\
+Delivery in 35 s, X8 at 10 m/s & 100\% & 14.5 min & 66\% \\
+Same, one scout never launches & about 60\% & 20 min & 0\% \\
+Same, one scout never launches, battery swapped when needed & 100\% & 20.9 min & 0\% \\
+\bottomrule
+\end{tabular}\par\endgroup\vspace{5pt}
+
+
+Faster deliveries matter most. At 35~s each, with the X8 at 10~m/s, every run delivers all 10 kits on one battery. A battery swap is then only needed if a scout never launches.
+
+\section{Still open}\label{sec:open}
+
+\begin{enumerate}
+\item \textbf{Battery swap.} May the X8 battery be swapped together with the kits? To be clarified. A swap restarts the Pi and the Pixhawk, so the X8 would go through the whole ready check again.
+\item \textbf{Delivery time.} Getting one delivery from 46~s to about 35~s, and the X8 to 10~m/s.
+\item \textbf{The X8's computer.} Raspberry Pi or Arduino Uno Q.
+\item \textbf{The kit release.} The mechanism is designed. Its code is a placeholder, and a small switch should confirm that a kit has left.
+\item \textbf{The side step.} It stays at 0.5~m for now. Review it at drop testing, before flying over real people.
+\item \textbf{The X8's view at 3.5~m.} It may be too narrow to see a whole lying person. Needs a camera test.
+\item \textbf{The GCS screen.} Look and content.
+\item \textbf{Questions for the organisers.} Reloading is assumed to be allowed. Also open: how close a geotag must be, and whether safety pilots may take part.
+\item \textbf{Measurements.} Hover current of all three drones, Wi-Fi range at 350~m, detection speed on the Pi 5, and manual exposure of the Brio 100 on Linux.
+\end{enumerate}
+
+\subsection{To prove in the ArduPilot simulator before flying}
+
+\begin{enumerate}
+\item Jumping to a strip in Auto, including from the last strip of the list.
+\item Every row of the interrupt table, alone and in pairs.
+\item Restarting the GCS, the Pi and the vision process in every flying state.
+\item Three drones losing both links together.
+\item A low-battery return while the X8 is landing, and while it is being loaded.
+\item Landing time of each drone from its waiting point.
+\end{enumerate}
+
+
+\end{document}
