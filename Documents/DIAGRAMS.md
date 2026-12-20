@@ -260,7 +260,7 @@ stateDiagram-v2
   Active --> Delivered: kit dropped
   Active --> NotFound: X8 found nobody
   Active --> Unknown: X8 restarted around the drop
-  Unknown --> Delivered: X8 had saved "about to drop"
+  Unknown --> Delivered: X8 had saved the delivery
   Unknown --> Open: X8 had not started the drop
   NotFound --> Open: seen again and laptop agrees
   Delivered --> [*]
@@ -412,12 +412,11 @@ flowchart TD
   H -- Yes --> M{At drop height?}
   M -- No --> N[Come down one stage] --> J
   M -- Yes --> O[Save position, side step]
-  O --> U[Save: about to drop]
-  U --> P[Drop kit, take pictures]
-  P --> Q{Kit fell?}
-  Q -- No, first time --> P
-  Q -- Yes --> S[Report delivered]
-  Q -- No, second time --> T[Report release failed]
+  O --> U[Save: delivered]
+  U --> P[Turn the spool by one kit]
+  P --> Q{Motor answered?}
+  Q -- Yes --> S[Report delivered, take pictures]
+  Q -- No --> T[Keep the kit, report release failed]
 ```
 
 The whole delivery stops after about 90 s, and the target goes back to the GCS.

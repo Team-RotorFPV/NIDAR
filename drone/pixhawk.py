@@ -44,6 +44,7 @@ class Pixhawk:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._ping_at = 0.0
         self._poses: collections.deque[dict[str, Any]] = collections.deque(maxlen=250)
         self._pilot_latched = False
         self.status: dict[str, Any] = {
@@ -60,6 +61,9 @@ class Pixhawk:
             "battery": None,
             "mission_seq": None,
             "prearm_ok": None,
+            "echo_at": 0.0,
+            "range_m": None,
+            "range_at": 0.0,
         }
 
     def start(self) -> None:
@@ -124,6 +128,14 @@ class Pixhawk:
                 st["prearm_ok"] = bool(msg.onboard_control_sensors_health & prearm_bit)
             elif kind == "BATTERY_STATUS" and msg.battery_remaining >= 0:
                 st["battery"] = int(msg.battery_remaining)
+            elif (kind == "COMMAND_ACK" and msg.command == mav.MAV_CMD_REQUEST_MESSAGE
+                  and msg.result == mav.MAV_RESULT_ACCEPTED and msg.target_system == self.pi_sysid
+                  and msg.target_component == 1):
+                st["echo_at"] = now
+            elif kind == "DISTANCE_SENSOR" and msg.orientation == mav.MAV_SENSOR_ROTATION_PITCH_270:
+                if msg.min_distance <= msg.current_distance <= msg.max_distance and msg.current_distance > 0:
+                    st["range_m"] = msg.current_distance / 100
+                    st["range_at"] = now
             elif kind == "MISSION_CURRENT":
                 st["mission_seq"] = int(msg.seq)
 
@@ -172,6 +184,13 @@ class Pixhawk:
             return self._pilot_latched
 
     def send_heartbeat(self) -> None:
+        now = time.time()
+        if now - self._ping_at >= 1.0:
+            self._ping_at = now
+            self._conn.mav.command_long_send(
+                self.drone_sysid, 1, mav.MAV_CMD_REQUEST_MESSAGE, 0, mav.MAVLINK_MSG_ID_HEARTBEAT,
+                0, 0, 0, 0, 0, 0,
+            )
         self._conn.mav.heartbeat_send(mav.MAV_TYPE_ONBOARD_CONTROLLER, mav.MAV_AUTOPILOT_INVALID, 0, 0, 0)
 
     def _set_mode(self, mode_name: str) -> None:
@@ -224,6 +243,10 @@ class Pixhawk:
             0b0000111111111000, float(ahead_m), float(right_m), 0.0,
             0, 0, 0, 0, 0, 0, 0, 0,
         )
+
+    def resume_strip(self, wp_index: int) -> None:
+        self.jump_to_strip(wp_index)
+        self._set_mode("AUTO")
 
     def jump_to_strip(self, wp_index: int) -> None:
         self._conn.mav.mission_set_current_send(self.drone_sysid, 1, int(wp_index))

@@ -35,8 +35,7 @@ has to be passed on once, in order, and an old status may not follow a newer one
     delivery       drone, survivor, result (delivered, already_delivered, nobody_found, out_of_time,
                    release_failed). With delivered also x, y, kits_left
     extra_person   drone, number, x, y
-    full_state     drone. Scouts: plan_number, strips_done. X8: list_number, kits, served [{"survivor", "x", "y"}],
-                   drop_in_progress
+    full_state     drone. Scouts: plan_number, strips_done. X8: list_number, kits, served [{"survivor", "x", "y"}]
     contact        drone, link: the link works both ways, but there is no newer status
     restarted      drone (its session number changed)
 

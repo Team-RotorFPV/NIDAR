@@ -39,7 +39,10 @@ static constexpr size_t   TX_SLOTS    = 4;
 SX1262 radio = new Module(PIN_NSS, PIN_DIO1, PIN_RST, PIN_BUSY);
 
 volatile bool rxFlag = false;
-bool transmitting = false;
+volatile bool transmitting = false;
+bool receiving = false;
+// Inspect counters via debugger. The USB stream must stay binary.
+volatile uint32_t queueDrops = 0, txErrors = 0, rxErrors = 0;
 
 uint8_t usbBuf[MAX_ENCODED];
 size_t  usbLen = 0;
@@ -111,7 +114,11 @@ size_t cobsDecode(const uint8_t* src, size_t len, uint8_t* dst, size_t dstCap) {
 }
 
 void enqueueTx(const uint8_t* data, size_t len) {
-  if (len == 0 || len > MAX_PAYLOAD || txCount >= TX_SLOTS) {
+  if (txCount >= TX_SLOTS) {
+    queueDrops++;
+    return;
+  }
+  if (len == 0 || len > MAX_PAYLOAD) {
     return;
   }
   memcpy(txQueue[txHead], data, len);
@@ -123,7 +130,8 @@ void enqueueTx(const uint8_t* data, size_t len) {
 void startRx() {
   rxFlag = false;
   transmitting = false;
-  radio.startReceive();
+  receiving = radio.startReceive() == RADIOLIB_ERR_NONE;
+  if (!receiving) rxErrors++;
 }
 
 void readUsb() {
@@ -174,7 +182,10 @@ void handleTx() {
   }
   digitalWrite(PIN_LED, HIGH);
   transmitting = true;
-  radio.transmit(txQueue[txTail], txLen[txTail]);
+  // Retries belong to Links, outside the current radio turn.
+  if (radio.transmit(txQueue[txTail], txLen[txTail]) != RADIOLIB_ERR_NONE) {
+    txErrors++;
+  }
   txTail = (txTail + 1) % TX_SLOTS;
   txCount--;
   digitalWrite(PIN_LED, LOW);
@@ -185,8 +196,8 @@ void setup() {
   pinMode(PIN_LED, OUTPUT);
   digitalWrite(PIN_LED, LOW);
 
-  Serial.begin(USB_BAUD);
   Serial.setRxBufferSize(1024);
+  Serial.begin(USB_BAUD);
 
   int state = radio.begin(
       LORA_FREQ_MHZ, LORA_BW_KHZ, LORA_SF, LORA_CR,
@@ -208,6 +219,10 @@ void setup() {
 }
 
 void loop() {
+  if (!receiving) {
+    delay(5);
+    startRx();
+  }
   readUsb();
   handleRx();
   handleTx();

@@ -75,7 +75,7 @@ NIDAR/
 │   ├── failsafe.py
 │   ├── scout.py             scouts only
 │   ├── carrier.py           X8 only
-│   ├── kit_release.py       X8 only, placeholder
+│   ├── kit_release.py       X8 release driver interface
 │   └── landing.py
 ├── lora/lora_bridge/lora_bridge.ino
 ├── config/
@@ -374,11 +374,10 @@ The drone states are in DIAGRAMS.md, 2.3 for scouts and 2.4 for the X8. The curr
 | | `centre_over_person(limit)` | Hover, picture, calculate, move, repeat until within the limit |
 | | `come_down_in_stages()` | 20 m, 10 m, then 3 to 4 m |
 | | `side_step(box)` | Moves about 0.5 m beside the person, across the short side of the body |
-| | `kit_fell(before, after)` | Compares pictures to check the kit left the X8 |
 | | `take_proof()` | Pictures at drop height and about 8 m |
 | | `already_served(position)` | True within 2 m of a place that got a kit |
-| | `save_drop(id)` | Saves "about to drop" and the result, so a restart never causes a second kit |
-| `kit_release.py` | `drop_kit()` | Releases one kit and counts it. Placeholder for now. A small switch in the mechanism should confirm the release |
+| | `execute_drop(id)` | Saves the delivery, then turns the spool, so a restart never causes a second kit |
+| `kit_release.py` | `drop_kit()` | Turns the spool by one kit. There is no feedback from the mechanism |
 | `landing.py` | `save_takeoff_pictures()` | Saves pictures while climbing |
 | | `link_takeoff_pictures()` | Works out how far the drone drifted during the climb, so every picture points to the same spot |
 | | `pick_picture(height)` | Chooses the saved picture nearest the current height |
@@ -411,7 +410,7 @@ The bridge makes no decisions. The GCS decides whose turn it is.
 
 ## Messages
 
-Every message starts with 5 bytes: network, drone, type, session and number. The session goes up by one at every program start and is saved, so old numbers never clash with new ones. Every call and status also says which number was last received, and whether the other side is heard.
+Every message starts with six bytes for network, drone, type, session and a two-byte number. A two-byte checksum follows the payload. The table below contains early estimates. Use shared/messages.py for wire sizes. The session goes up by one at every program start and is saved, so old numbers never clash with new ones. Every call and status also says which number was last received, and whether the other side is heard.
 
 | Message | From → to | Contains | Bytes | Time on air |
 |---|---|---|---|---|
@@ -642,8 +641,8 @@ Kits are counted by the GCS and by the X8. If the two disagree, the lower number
 | 5 | `come_down_in_stages()` | Down to 3.5 m, centre again to within 0.3 m | 12 s |
 | 6 | | Averages its GPS while centred. This is the final geotag | during 5 |
 | 7 | `side_step()` | Moves 0.5 m to the side | 3 s |
-| 8 | `save_drop()`, `drop_kit()` | Saves "about to drop", then releases one kit | 1 s |
-| 9 | `take_proof()` and `kit_fell()` | Picture at 3.5 m, then at 8 m while climbing | 2 s |
+| 8 | `execute_drop()` | Saves the delivery, then turns the spool by one kit | 1 s |
+| 9 | `take_proof()` | Picture at 3.5 m, then at 8 m while climbing | 2 s |
 | 10 | | Climbs to 20 m and reports over both links. Pictures upload on the way | 7 s |
 
 About 46 s in total without a search. The simulator shows that 35 s would make a big difference, see DRONES.md. The limits and times must be tuned in real flights.
@@ -664,7 +663,8 @@ What can go wrong:
 | Person lost while coming down | Climb one stage and look again, twice at most |
 | Nobody found after the search | Report nobody found, keep the kit |
 | Not centred after 5 tries, but within about 2 m | Drop anyway |
-| Kit did not fall | Try the release once more, then report it |
+| Motor does not answer | Keep the kit and report it, so the GCS can send the X8 again later |
+| Kit is stuck on the spool | Nobody notices it in flight. It counts as delivered, and only the proof pictures show it |
 | Delivery takes longer than about 90 s | Stop, climb and report it, so the GCS can try again later |
 | Both links lost | Finish this delivery first |
 
@@ -713,7 +713,7 @@ To test early: how well `compare()` works on concrete, grass and a plain mat, an
 
 # Open
 
-- The kit release. The team plans a stepper motor with a spool that drops one kit at a time. `drop_kit()` stays a placeholder that only counts kits until the mechanism is ready.
+- The kit release. A stepper motor turns a spool, and each turn drops one kit. Nothing reports back whether the kit fell, so a turn counts as a delivery and is never repeated. The proof pictures show people what happened. The motor driver, `nidar_release.release_one()`, is written when the motor and its pins are known. Without it the X8 does not become ready.
 - The X8's computer. The drone program assumes it runs Linux and Python. Both the Raspberry Pi and the Uno Q do, but the Uno Q needs its own USB and Wi-Fi testing.
 - The GCS screen: look and content.
 - The ArduPilot version, the same on all three drones.

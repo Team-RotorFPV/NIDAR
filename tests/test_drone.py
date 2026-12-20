@@ -133,9 +133,25 @@ def test_radio_lora_roundtrip_with_gcs_links() -> None:
         on_message=received_on_drone.append,
         on_setup=lambda d: None,
         build_status=lambda: {
-            "x": 10.0, "y": 20.0, "height": 30.0, "battery": 90, "mode": "AUTO", "state": "Searching",
-            "armed": True, "pilot": False, "error": None, "strip": 2, "plan_number": 7,
-            "health": {"camera": True, "gps": True, "wifi": False, "lora": True, "vision": True, "pixhawk_hears_pi": True},
+            "x": 10.0,
+            "y": 20.0,
+            "height": 30.0,
+            "battery": 90,
+            "mode": "AUTO",
+            "state": "Searching",
+            "armed": True,
+            "pilot": False,
+            "error": None,
+            "strip": 2,
+            "plan_number": 7,
+            "health": {
+                "camera": True,
+                "gps": True,
+                "wifi": False,
+                "lora": True,
+                "vision": True,
+                "pixhawk_hears_pi": True,
+            },
         },
         stored_checksum=lambda: "abc123",
         lora=lora,
@@ -198,17 +214,25 @@ def test_scout_logic_persistence_and_reporting() -> None:
 
 def test_carrier_logic_drop_persistence_and_served_guard() -> None:
     snapshots: list[dict[str, Any]] = []
-    release = KitRelease(kits=2)
-    carrier = CarrierLogic(release)
-    carrier._save_cb = lambda: snapshots.append(carrier.dump())
+    at_turn: list[dict[str, Any]] = []
+    release = KitRelease(kits=2, release=lambda: at_turn.append(snapshots[-1]))
+    carrier = CarrierLogic(release, save_cb=lambda: snapshots.append(carrier.dump()))
 
     assert carrier.set_targets([{"id": "1-01", "x": 10.0, "y": 20.0}], list_number=5)
     assert not carrier.set_targets([], list_number=5)
     res = carrier.execute_drop("1-01", 10.0, 20.0)
-    assert res == {"type": "delivery", "survivor": "1-01", "result": "delivered", "x": 10.0, "y": 20.0, "kits_left": 1}
-    # drop_in_progress must have been persisted BEFORE release completed
-    assert any(s["drop_in_progress"] == "1-01" for s in snapshots)
-    assert carrier.drop_in_progress is None
+    assert res == {
+        "type": "delivery",
+        "survivor": "1-01",
+        "result": "delivered",
+        "x": 10.0,
+        "y": 20.0,
+        "kits_left": 1,
+    }
+    # The delivery was on disk before the spool turned, so a restart at that moment gives no second kit
+    restored = CarrierLogic(KitRelease(2, lambda: pytest.fail("second kit")), saved=at_turn[0])
+    assert restored.release.kits == 1 and restored.current_target() is None
+    assert restored.execute_drop("1-01", 10.0, 20.0)["result"] == "already_delivered"
 
     # Repeat within 2 m refuses to drop a second kit
     dup = carrier.execute_drop("1-02", 11.0, 20.0)
@@ -234,7 +258,7 @@ def test_landing_compare_gallery_and_minute_windows() -> None:
     for _ in range(80):
         x, y = int(rng.integers(20, 280)), int(rng.integers(20, 200))
         w, h = int(rng.integers(6, 18)), int(rng.integers(6, 18))
-        base[y:y + h, x:x + w] = int(rng.integers(100, 255))
+        base[y : y + h, x : x + w] = int(rng.integers(100, 255))
     # Drone drifted right (+12 px) and up (-8 px) relative to saved pad frame:
     # pad features sit left (-12 px) and down (+8 px) inside `live` -> steer (-12, +8)
     saved = base
@@ -250,16 +274,11 @@ def test_landing_compare_gallery_and_minute_windows() -> None:
     assert gallery.save_takeoff_pictures(7.0, live)
     gallery.link_takeoff_pictures()
 
-    px, conn = _make_pixhawk("1")
-    assert guide_landing(live, 4.0, gallery, {"focal_px": 1324}, px) is True
-    lt = next(args for name, args in conn.mav.calls if name == "landing_target")
-    assert lt[3] < 0 and lt[4] > 0  # negative angle_x (left), positive angle_y (back)
-    assert guide_landing(live, 0.8, gallery, {"focal_px": 1324}, px) is False
-
-    assert my_minute("1", 5.0) is True
-    assert my_minute("1", 25.0) is False
-    assert my_minute("2", 65.0) is True
-    assert my_minute("3", 125.0) is True
+    assert guide_landing(live, 4.0, gallery) is not None
+    assert guide_landing(live, 0.8, gallery) is None
+    for minute, owner in enumerate(("3", "1", "2")):
+        assert [d for d in "123" if my_minute(d, minute * 60 + 5)] == [owner]
+        assert not my_minute(owner, minute * 60 + 25)
 
 
 def test_failsafe_helpers() -> None:
@@ -280,7 +299,9 @@ def test_drone_app_step_guards_lost_minute_and_strip_advance(tmp_path: Path) -> 
 
     # Launch refused before setup data arrives
     app.handle_message({"type": "order", "order": "launch", "session": 1, "number": 1})
-    assert any(m["type"] == "refused" and m["reason"] == "no setup data" for m in app.radio.links.waiting().values())
+    assert any(
+        m["type"] == "refused" and m["reason"] == "no setup data" for m in app.radio.links.waiting().values()
+    )
 
     # Save real setup data & launch
     bundle = _real_setup()
@@ -307,17 +328,24 @@ def test_drone_app_step_guards_lost_minute_and_strip_advance(tmp_path: Path) -> 
     # Lost link at :25 of drone 1's minute must NOT permanently suppress returning at :05
     conn.mav.calls.clear()
     app.step(100.0, 25.0)
-    assert app.state == "Searching"
-    app.step(101.0, 5.0)
+    assert app.state == "WaitingToLand"
+    from shared.geo import to_gps
+
+    px.status["lat"], px.status["lon"] = to_gps(*bundle["waiting"]["1"], ORIGIN)
+    app.step(101.0, 65.0)
     assert app.state == "Returning"
     assert any(c[0] == "set_mode" for c in conn.mav.calls)
 
-    # Safety pilot latch blocks non-emergency orders while armed
+    # Safety pilot latch blocks flight orders while armed
     px.status.update(armed=True, mode="LOITER")
-    px._ingest(type("HB", (), {"get_type": lambda s: "HEARTBEAT", "base_mode": 128, "custom_mode": 5})(), time.time())
+    px._ingest(
+        type("HB", (), {"get_type": lambda s: "HEARTBEAT", "base_mode": 128, "custom_mode": 5})(), time.time()
+    )
     assert px.pilot_has_control() is True
     app.handle_message({"type": "order", "order": "hold", "session": 1, "number": 9})
-    assert any(m["type"] == "refused" and m["reason"] == "pilot has control" for m in app.radio.links.waiting().values())
+    assert any(
+        m["type"] == "refused" and m["reason"] == "pilot has control" for m in app.radio.links.waiting().values()
+    )
 
 
 def test_media_queue_persists_and_acks(tmp_path: Path) -> None:
@@ -334,7 +362,7 @@ def test_media_queue_persists_and_acks(tmp_path: Path) -> None:
     assert not img_path.exists() and not img_path.with_suffix(".json").exists()
 
 
-def test_landing_offset_gate_and_x8_delivery_loop(tmp_path: Path) -> None:
+def test_landing_offset_gate_and_x8_delivery_loop(tmp_path: Path, monkeypatch) -> None:
     import queue
 
     mission_cfg, drones = load_mission_bundle()
@@ -344,6 +372,8 @@ def test_landing_offset_gate_and_x8_delivery_loop(tmp_path: Path) -> None:
     app.save_setup(_real_setup())
     app.radio.links.both_ways["wifi"] = 10.0
 
+    app.state = "Landing"
+    app.logic.release.release = lambda: None
     # Altitude gate on landing_offset: ignored at 0.5 m and 20 m, sent at 8 m
     app._vision_results.put({"type": "landing_offset", "dx_px": 10.0, "dy_px": 0.0, "height_m": 0.5})
     app._vision_results.put({"type": "landing_offset", "dx_px": 10.0, "dy_px": 0.0, "height_m": 20.0})
@@ -361,18 +391,29 @@ def test_landing_offset_gate_and_x8_delivery_loop(tmp_path: Path) -> None:
     assert app.state == "Delivering"
     app.step(11.0, 0.0)  # already at (0, 0) -> enters centre phase
 
+    clock = time.time()
+    monkeypatch.setattr(time, "time", lambda: clock)
     # Off-centre detection triggers move_by first
-    app._vision_results.put({"type": "people", "time": 11.5, "detections": [{"px": 800.0, "py": 360.0, "confidence": 0.9}]})
+    clock += 0.4
+    app._vision_results.put(
+        {"type": "people", "time": time.time(), "detections": [{"px": 800.0, "py": 360.0, "confidence": 0.9}]}
+    )
     app._drain_vision(11.5)
     assert any(c[0] == "move_by" for c in conn.mav.calls)
 
     # Centred detections step 20 -> descend to 10 -> descend to 3.5 -> sidestep -> drop
     px.status["height"] = 20.0
-    app._vision_results.put({"type": "people", "time": 12.0, "detections": [{"px": 640.0, "py": 360.0, "confidence": 0.9}]})
+    clock += 0.4
+    app._vision_results.put(
+        {"type": "people", "time": time.time(), "detections": [{"px": 640.0, "py": 360.0, "confidence": 0.9}]}
+    )
     app._drain_vision(12.0)
     assert app._deliver["phase"] == "descend" and app._deliver["stage"] == 1
     # Premature frame while still at 20 m MUST be ignored
-    app._vision_results.put({"type": "people", "time": 12.1, "detections": [{"px": 640.0, "py": 360.0, "confidence": 0.9}]})
+    clock += 0.4
+    app._vision_results.put(
+        {"type": "people", "time": time.time(), "detections": [{"px": 640.0, "py": 360.0, "confidence": 0.9}]}
+    )
     app._drain_vision(12.1)
     assert app._deliver["stage"] == 1
 
@@ -380,14 +421,20 @@ def test_landing_offset_gate_and_x8_delivery_loop(tmp_path: Path) -> None:
     px.status["height"] = 10.0
     app.step(13.0, 0.0)
     assert app._deliver["phase"] == "centre"
-    app._vision_results.put({"type": "people", "time": 13.1, "detections": [{"px": 640.0, "py": 360.0, "confidence": 0.9}]})
+    clock += 0.4
+    app._vision_results.put(
+        {"type": "people", "time": time.time(), "detections": [{"px": 640.0, "py": 360.0, "confidence": 0.9}]}
+    )
     app._drain_vision(13.1)
     assert app._deliver["phase"] == "descend" and app._deliver["stage"] == 2
 
-    # Reach 3.5 m -> sidestep (must NOT drop until side step completes or 3 s elapsed)
-    px.status["height"] = 3.5
+    # Reach 3.5 m -> sidestep (must NOT drop until side step completes)
+    px.status.update(height=3.5, range_m=3.5, range_at=time.time())
     app.step(14.0, 0.0)
-    app._vision_results.put({"type": "people", "time": 14.1, "detections": [{"px": 640.0, "py": 360.0, "confidence": 0.9}]})
+    clock += 0.4
+    app._vision_results.put(
+        {"type": "people", "time": time.time(), "detections": [{"px": 640.0, "py": 360.0, "confidence": 0.9}]}
+    )
     app._drain_vision(14.1)
     assert app._deliver["phase"] == "sidestep" and app.state == "Delivering"
     assert not any(m["type"] == "delivery" for m in app.radio.links.waiting().values())
@@ -396,7 +443,19 @@ def test_landing_offset_gate_and_x8_delivery_loop(tmp_path: Path) -> None:
     px.status["lon"] = ORIGIN[1] + 1e-5
     app.step(15.0, 0.0)
     assert app.state == "Flying"
-    assert any(m["type"] == "delivery" and m["result"] == "delivered" and m["kits_left"] == 4 for m in app.radio.links.waiting().values())
+    assert any(
+        m["type"] == "delivery" and m["result"] == "delivered" and m["kits_left"] == 4
+        for m in app.radio.links.waiting().values()
+    )
+
+    clock += 0.1
+    app._vision_results.put({"type": "video", "time": time.time(), "jpeg": b"proof"})
+    app.step(15.2, 0.0)
+    assert app.media.next_picture()[0]["kind"] == "proof"
+    px.status.update(height=8.0)
+    app._vision_results.put({"type": "video", "time": time.time(), "jpeg": b"proof"})
+    app.step(16.0, 0.0)
+    assert app.media.next_picture()[0]["kind"] == "proof_high"
 
     # Edited setup height takes precedence over static drone_cfg
     edited = _real_setup()
@@ -409,4 +468,214 @@ def test_landing_offset_gate_and_x8_delivery_loop(tmp_path: Path) -> None:
     app.step(20.0, 0.0)
     assert app.state == "Delivering"
     app.step(20.0 + mission_cfg["delivery_limit_s"] + 1.0, 0.0)
-    assert any(m["type"] == "delivery" and m["survivor"] == "1-02" and m["result"] == "out_of_time" for m in app.radio.links.waiting().values())
+    assert any(
+        m["type"] == "delivery" and m["survivor"] == "1-02" and m["result"] == "out_of_time"
+        for m in app.radio.links.waiting().values()
+    )
+
+
+@pytest.fixture(scope="module")
+def setup_bundle():
+    return _real_setup()
+
+
+def ready_app(tmp_path, setup_bundle, drone="1"):
+    mission, configs = load_mission_bundle()
+    px, conn = _make_pixhawk(drone)
+    app = DroneApp(drone, configs[drone], mission, tmp_path / drone, px, lora=FakeLora())
+    app.step(1, 0)
+    assert app.state == "NotReady"
+    if drone == "3":
+        app.logic.release.release = lambda: None
+    assert app.save_setup(setup_bundle) is None
+    app.health.update(camera=True, vision=True)
+    app.step(2, 0)
+    assert app.state == "Ready"
+    return app, px, conn.mav.calls
+
+
+def command(app, name):
+    app.handle_message(dict(type="order", order=name, session=1, number=3))
+
+
+def test_delayed_arm_and_second_attempt(tmp_path, setup_bundle):
+    app, px, calls = ready_app(tmp_path, setup_bundle)
+    command(app, "launch")
+    app.step(3, 1)
+    assert app.state == "TakingOff"
+    app._arm_at -= 5
+    app.step(4, 1)
+    assert app._arm_attempts == 2
+    px.status.update(armed=True, height=30)
+    app.step(5, 1)
+    assert app.state == "Searching"
+    app.step(6, 1)
+    assert app.state != "Returning"
+    px.status["battery"] = 21
+    app.step(7, 1)
+    assert app.state == "WaitingToLand" and calls[-1][0] == "go_to"
+
+
+def test_refusal_cannot_be_acked_first(tmp_path, setup_bundle):
+    app, _, _ = ready_app(tmp_path, setup_bundle)
+    app.setup = None
+    gcs = Links("1", session=1, on_gcs=True)
+    gcs.queue_until_confirmed(dict(type="order", order="launch", id=457))
+    (packet,) = gcs.due("lora", 2)
+    app.radio.handle_packet(packet, "lora", 2)
+    app.radio.handle_packet(packet, "wifi", 2.05)
+    app.radio.handle_packet(gcs.beat(dict(type="call"), "lora", 2.1), "lora", 2.1)
+    events = [ev for raw in reversed(app.radio.lora.sent) for ev in gcs.receive(raw, "lora", 2.2)]
+    assert [(kind, m["id"]) for kind, m in events if kind in ("confirmed", "refused")] == [("refused", 457)]
+
+
+def test_pilot_and_emergency_cancel_pending_release(tmp_path, setup_bundle):
+    app, px, calls = ready_app(tmp_path, setup_bundle, "3")
+    px.status.update(armed=True, mode="GUIDED", height=3.5)
+    app.state = "Delivering"
+    app._deliver = dict(phase="sidestep", step_at=2)
+    command(app, "land_all")
+    app.step(6, 1)
+    assert app.state == "Landing" and app.logic.release.kits == 5 and app._deliver is None
+    px._ingest(
+        type("HB", (), {"get_type": lambda s: "HEARTBEAT", "base_mode": 128, "custom_mode": 5})(), time.time()
+    )
+    calls.clear()
+    command(app, "return_all")
+    command(app, "land_all")
+    assert not calls
+
+
+def test_motor_that_does_not_answer_keeps_the_kit():
+    def dead():
+        raise OSError("no answer")
+
+    for release in (dead, None):
+        logic = CarrierLogic(KitRelease(5, release))
+        logic.set_targets([dict(id="1-01", x=0, y=0)], 1)
+        assert logic.execute_drop("1-01", 0, 0)["result"] == "release_failed"
+        assert logic.release.kits == 5 and logic.served == [] and logic.current_target() is None
+
+
+def test_images_drive_coverage_and_ground_tracks(tmp_path, setup_bundle):
+    app, px, _ = ready_app(tmp_path, setup_bundle)
+    app.state = "Searching"
+    app.logic.set_strip_list([1], 1)
+    wp = setup_bundle["strip_wp_index"]["1"]["1"]
+    s = setup_bundle["strips"][0]
+    for i in range(10):
+        x, y = [u + (v - u) * i / 10 for u, v in zip(s["start"], s["end"], strict=True)]
+        app._update_scout_strip(dict(mission_seq=wp, x=x, y=y))
+    assert app.logic.strip_was_covered(1) == (False, 0)
+    app.logic.finish_strip(1)
+    assert app.logic.full_state()["strips_done"] == []
+    app.state = "WaitingToLand"
+    app.handle_message(dict(type="strip_list", plan_number=2, strips=[1]))
+    assert app.state == "Searching"
+    px.status.update(height=30, armed=True)
+    for i in range(2):
+        px.status["lon"] = ORIGIN[1] + i * 0.00001
+        px._record_pose(10 + i)
+        det = dict(px=640 - i * 40, py=360, confidence=0.9)
+        app._scan(dict(time=10 + i, detections=[det, det.copy()] if not i else [det], jpeg=b"photo"))
+        reports = [m for m in app.radio.links.waiting().values() if m["type"] == "person"]
+        assert len(reports) == i
+
+
+def test_real_gcs_and_three_companions_return_in_sequence(tmp_path):
+    from gcs.mission_control import MissionControl, READY_ITEMS
+    from shared.geo import to_gps
+    from shared.messages import ORDERS
+
+    plan = make_plan(boundary_to_metres(load_kml(REF_KML), ORIGIN), ORIGIN, *load_mission_bundle())
+    fleet = {d: ready_app(tmp_path, setup_data(plan), d) for d in "123"}
+    gcs = MissionControl(tmp_path / "gcs")
+    now = time.time()
+    orders = []
+
+    def send(kind, **fields):
+        for c in gcs.handle(dict(type=kind, **fields), now):
+            if c["id"] is None:
+                continue
+            d, op = c["drone"], c["type"]
+            orders.append((d, op))
+            if op in ORDERS:
+                command(fleet[d][0], op)
+            else:
+                fleet[d][0].handle_message(c)
+
+    def update(d, point=None, **fields):
+        app, px, _ = fleet[d]
+        if point:
+            fields["lat"], fields["lon"] = to_gps(*point, ORIGIN)
+        px.status.update(fields)
+        app.radio.links.both_ways["wifi"] = now
+        app.step(now, now)
+        send("checks", drone=d, items=dict.fromkeys(READY_ITEMS, True))
+        send("video", drone=d)
+        for link in ("wifi", "lora"):
+            send("status", drone=d, link=link, two_way=True, **app.build_status())
+
+    try:
+        send("plan", plan=plan)
+        for d in "123":
+            send("verified", drone=d, checksum=plan["checksum"], fence=True, mission=True, setup=True)
+            update(d)
+        send("start")
+        update("1")
+        update("2")
+        for d in "123":
+            if d == "3":
+                send(
+                    "person",
+                    drone="1",
+                    id="1-01",
+                    time=now,
+                    confidence=0.95,
+                    x=60,
+                    y=120,
+                    height=30,
+                    heading=0,
+                    roll=0,
+                    pitch=0,
+                    px=640,
+                    py=360,
+                )
+                now += 3.1
+                update(d)
+            assert fleet[d][0].state == "TakingOff", orders
+            update(
+                d, (9, 25), armed=True, height=plan["drones"][d]["height_m"], mode="AUTO" if d != "3" else "GUIDED"
+            )
+            now += 2.1
+            update(d)
+        assert [d for d, op in orders if op == "launch"] == list("123")
+        send("return_all")
+        for d in "312":
+            update(d, plan["waiting"][d], mode="GUIDED", battery={"1": 75, "2": 65, "3": 85}[d])
+        for d in "321":
+            assert fleet[d][0].state == "Landing", orders
+            update(d, mode="RTL")
+            update(d, (0, 0), armed=False, height=0)
+            now += 2.1
+            update(d)
+        assert gcs.stage == "Done"
+        assert [d for d, op in orders if op == "land"] == list("321")
+    finally:
+        gcs.log.close()
+
+
+def test_x8_reacquires_then_searches_and_defers_wait(tmp_path, setup_bundle):
+    app, px, calls = ready_app(tmp_path, setup_bundle, "3")
+    px.status.update(armed=True, mode="GUIDED", height=20)
+    app.state = "WaitingToLand"
+    app.handle_message(dict(type="targets", list_number=1, targets=[dict(id="1-01", x=0, y=0)]))
+    app.step(3, 2)
+    app.step(4, 3)
+    app.step(10, 4)
+    assert app._deliver["phase"] == "search"
+    command(app, "go_wait")
+    app.step(31, 5)
+    assert app.state == "WaitingToLand" and app._deliver is None
+    assert calls[-1][0] == "go_to"
+    assert app.logic.release.kits == 5

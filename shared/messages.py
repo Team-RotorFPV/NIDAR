@@ -5,7 +5,7 @@ Every message: network, drone, type, session (1 byte each), number (2), content,
 Bytes per message, with the estimate of SOFTWARE.md in brackets:
     call 11 + 2 per confirmation (7), order 9 (7), kits 9 (7), strip list 11 + 1 per strip (19 for 12),
     targets 11 + 6 per target (22 for 3), status 27 + 2 per confirmation (20), person 33 (23), strip result 11 (8),
-    delivery 16 (12), extra person 13 (10), full state: scout 11 + 1 per 8 strips, X8 14 + 6 per kit (22),
+    delivery 16 (12), extra person 13 (10), full state: scout 11 + 1 per 8 strips, X8 12 + 6 per kit (22),
     refused 12 (7)
 
 They are larger because of the checksum, a number that does not wrap during a mission, confirmations that name
@@ -23,6 +23,7 @@ from typing import Any
 Message = dict[str, Any]
 
 NETWORK = 0x52
+SLOT_OWNERS = ("3", "1", "2")  # GPS minute modulo three
 MAX_BYTES = 255  # one LoRa packet
 MAX_STRIPS = 200  # a list of all strips has to fit in one packet
 MAX_POSITION_M = 3276.0
@@ -310,8 +311,8 @@ def _pack_full_state(m: Message) -> bytes:
         bits = sum(1 << n - 1 for n in m["strips_done"])
         return struct.pack(">HB", _or_none(m["plan_number"], NONE_U16), bits.bit_length() + 7 >> 3) \
             + bits.to_bytes(bits.bit_length() + 7 >> 3, "big")
-    data = struct.pack(">HBHB", _or_none(m["list_number"], NONE_U16), _or_none(m["kits"], NONE_U8),
-                       _id(m["drop_in_progress"]), len(m["served"]))
+    data = struct.pack(">HBB", _or_none(m["list_number"], NONE_U16), _or_none(m["kits"], NONE_U8),
+                       len(m["served"]))
     for p in m["served"]:
         data += struct.pack(">Hhh", _id(p["survivor"]), _metres(p["x"]), _metres(p["y"]))
     return data
@@ -323,13 +324,13 @@ def _unpack_full_state(r: _Reader, d: str) -> Message:
         bits = int.from_bytes(bytes(r.take(f"{size}B")), "big")
         return {"plan_number": None if plan == NONE_U16 else plan,
                 "strips_done": [n + 1 for n in range(bits.bit_length()) if bits >> n & 1]}
-    number, kits, drop, count = r.take("HBHB")
+    number, kits, count = r.take("HBB")
     served = []
     for _ in range(count):
         sid, x, y = r.take("Hhh")
         served.append({"survivor": _from_id(sid), "x": _from_metres(x), "y": _from_metres(y)})
     return {"list_number": None if number == NONE_U16 else number, "kits": None if kits == NONE_U8 else kits,
-            "drop_in_progress": _from_id(drop), "served": served}
+            "served": served}
 
 
 def _pack_refused(m: Message) -> bytes:

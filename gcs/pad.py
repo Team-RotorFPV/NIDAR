@@ -8,8 +8,8 @@ from gcs.dispatcher import Dispatcher
 from gcs.mission_state import DRONES, LAUNCHING, LINK_WEAK_S, NO_ANSWER_S, PAD, SCOUTS, X8, MissionState
 from gcs.strip_manager import StripManager
 from shared.geo import distance
+from shared.messages import SLOT_OWNERS
 
-SLOT_OWNERS = (X8, "1", "2")  # whose lost-link landing minute it is, by minute number modulo 3
 SLOT_START_S = 10.0  # a landing in the own minute has to start this early
 AT_WAITING_POINT_M = 10.0  # WaitingToLand starts with the flight to the waiting point
 HOLD_ABOVE_M = 10.0

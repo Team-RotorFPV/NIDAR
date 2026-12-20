@@ -99,6 +99,20 @@ def test_readback_and_parameter_checks(tmp_path, drone, plan):
                 bad = mavlink_link.verify(link, plan["fence"], changed)
                 assert bad.fence_ok and not bad.mission_ok
             assert mavlink_link.read_status(link)["armed"] is False
+            # Hand this isolated socket to the companion after GCS readback.
+            from drone.pixhawk import Pixhawk
+            link.conn.mav.srcSystem = 200 + drone
+            link.conn.mav.srcComponent = 1
+            companion = Pixhawk(link.conn, drone_sysid=drone, pi_sysid=200 + drone)
+            companion.start()
+            try:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and not companion.snapshot()["echo_at"]:
+                    companion.send_heartbeat()
+                    time.sleep(0.1)
+                assert companion.snapshot()["echo_at"], "No addressed heartbeat request ACK"
+            finally:
+                companion.close()
         finally:
             link.close()
             if proc.poll() is None:

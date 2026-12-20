@@ -29,7 +29,7 @@ def find_people(
         xyxy = boxes.xyxy.tolist()
         confs = boxes.conf.tolist()
         clss = boxes.cls.tolist()
-        for (x1, y1, x2, y2), conf, cls_id in zip(xyxy, confs, clss):
+        for (x1, y1, x2, y2), conf, cls_id in zip(xyxy, confs, clss, strict=True):
             if int(cls_id) != PERSON_CLASS_ID or float(conf) < min_confidence:
                 continue
             out.append({
@@ -60,12 +60,12 @@ class SeenTwice:
         """Return tracks that just reached >= 2 sightings or improved closeness to image centre."""
         self._tracks = [t for t in self._tracks if ts - t["last_ts"] <= self.ttl_s]
         events: list[dict[str, Any]] = []
-        used: set[int] = set()
+
         for det in detections:
             gx, gy = to_ground(det["px"], det["py"]) if to_ground else (det["px"], det["py"])
             best_i, best_d = None, self.match_m
             for i, tr in enumerate(self._tracks):
-                if i in used:
+                if tr["last_ts"] >= ts:
                     continue
                 d = math.hypot(gx - tr["gx"], gy - tr["gy"])
                 if d <= best_d:
@@ -80,7 +80,6 @@ class SeenTwice:
                 if len(self._tracks) > self.max_tracks:
                     self._tracks.pop(0)
                 continue
-            used.add(best_i)
             tr = self._tracks[best_i]
             tr.update(gx=gx, gy=gy, last_ts=ts, hits=tr["hits"] + 1)
             cd = det.get("center_dist", math.inf)

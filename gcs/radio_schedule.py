@@ -40,7 +40,9 @@ class RadioSchedule:
         for data in packets:
             if not await asyncio.to_thread(self.lora.send, data):
                 break
-        end = asyncio.get_running_loop().time() + ANSWER_S
+        # SF7/BW125 adds five 1.024 ms symbols per 3.5 additional bytes.
+        extra_bytes = max(0, sum(map(len, packets)) - 44)
+        end = asyncio.get_running_loop().time() + ANSWER_S + extra_bytes * 0.0015
         while asyncio.get_running_loop().time() < end:
             data = self.lora.receive()
             if data is None:

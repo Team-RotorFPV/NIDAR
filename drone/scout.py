@@ -64,7 +64,9 @@ class ScoutLogic:
     def finish_strip(self, strip_no: int) -> dict[str, Any]:
         """Mark a strip done, advance the list, and build the strip_result message."""
         covered, pct = self.strip_was_covered(strip_no)
-        self.strips_done.add(strip_no)
+        if covered:
+            self.strips_done.add(strip_no)
+        self._seen_slices.pop(strip_no, None)
         self.strips = [n for n in self.strips if n != strip_no]
         if self.current_strip == strip_no:
             self.current_strip = None

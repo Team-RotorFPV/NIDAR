@@ -178,6 +178,8 @@ class Links:
 
     def confirm(self, message: Message) -> None:
         """Call it when the message is stored safely. From then on it is never repeated."""
+        if self._handled.get(message["number"]) == "refused":
+            return
         self._handled[message["number"]] = "confirmed"
         self._confirm_again(message["number"])
 

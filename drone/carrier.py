@@ -14,7 +14,7 @@ MAX_CENTER_TRIES = 5
 
 
 class CarrierLogic:
-    """Manages the X8's target list, served spots, and drop-in-progress recovery."""
+    """Manages the X8's target list, kits and served spots."""
 
     def __init__(
         self,
@@ -29,7 +29,6 @@ class CarrierLogic:
         self.list_number: int | None = s.get("list_number")
         self.targets: list[dict[str, Any]] = list(s.get("targets", []))
         self.served: list[dict[str, Any]] = list(s.get("served", []))
-        self.drop_in_progress: str | None = s.get("drop_in_progress")
         self.extra_count: int = int(s.get("extra_count", 0))
         if "kits" in s:
             self.release.kits = int(s["kits"])
@@ -39,7 +38,6 @@ class CarrierLogic:
             "list_number": self.list_number,
             "targets": list(self.targets),
             "served": list(self.served),
-            "drop_in_progress": self.drop_in_progress,
             "extra_count": self.extra_count,
             "kits": self.release.kits,
         }
@@ -64,17 +62,10 @@ class CarrierLogic:
     def already_served(self, x: float, y: float, radius_m: float = SERVED_RADIUS_M) -> bool:
         return any(math.hypot(x - p["x"], y - p["y"]) <= radius_m for p in self.served)
 
-    def mark_drop_started(self, survivor_id: str) -> None:
-        """Persist 'about to drop' before actuating so a reboot never drops a second kit."""
-        self.drop_in_progress = survivor_id
-        self._save_cb()
-
     def finish_delivery(self, survivor_id: str, result: str, x: float, y: float) -> dict[str, Any]:
         """Record delivery result, clear target from queue, persist, and build `delivery` message."""
         if result == "delivered":
             self.served.append({"survivor": survivor_id, "x": float(x), "y": float(y)})
-        if self.drop_in_progress == survivor_id:
-            self.drop_in_progress = None
         self.targets = [t for t in self.targets if t["id"] != survivor_id]
         self._save_cb()
         return {
@@ -87,13 +78,18 @@ class CarrierLogic:
         }
 
     def execute_drop(self, survivor_id: str, x: float, y: float) -> dict[str, Any]:
-        """Save drop_in_progress, actuate release once, and emit `delivery`."""
-        if self.already_served(x, y):
+        """Save the delivery, then turn the spool. After a restart in between, nobody gets a second kit."""
+        if self.already_served(x, y) or any(p["survivor"] == survivor_id for p in self.served):
             return self.finish_delivery(survivor_id, "already_delivered", x, y)
-        self.mark_drop_started(survivor_id)
-        ok = self.release.drop_kit()
-        result = "delivered" if ok else "release_failed"
-        return self.finish_delivery(survivor_id, result, x, y)
+        self.release.kits -= 1
+        message = self.finish_delivery(survivor_id, "delivered", x, y)
+        try:
+            self.release.drop_kit()
+        except OSError:  # the motor did not turn, so the kit is still there
+            self.release.kits += 1
+            self.served.pop()
+            return self.finish_delivery(survivor_id, "release_failed", x, y)
+        return message
 
     def centre_offset(
         self,
@@ -116,6 +112,5 @@ class CarrierLogic:
             "type": "full_state",
             "list_number": self.list_number,
             "kits": self.release.kits,
-            "drop_in_progress": self.drop_in_progress,
             "served": list(self.served),
         }

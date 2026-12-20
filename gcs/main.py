@@ -132,6 +132,8 @@ class PixhawkWorker(threading.Thread):
                     future, plan, upload = self._jobs.get(timeout=0.02)
                 except queue.Empty:
                     continue
+                if not future.set_running_or_notify_cancel():
+                    continue
                 try:
                     future.set_result(self._prepare(plan, upload))
                 except Exception as problem:  # the thread has to go on reading

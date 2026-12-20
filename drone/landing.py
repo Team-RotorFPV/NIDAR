@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from shared.messages import SLOT_OWNERS
+
 import cv2
 import numpy as np
 
@@ -15,10 +17,10 @@ MAX_GUIDE_M = 15.0
 MY_MINUTE_WINDOW_S = 10.0
 
 
-def my_minute(drone_id: str, now_s: float, slot_s: float = 60.0, count: int = 3) -> bool:
+def my_minute(drone_id: str, now_s: float, slot_s: float = 60.0) -> bool:
     """True in the first 10 s of this drone's lost-link landing minute by GPS time."""
-    idx = (int(drone_id) - 1) % count
-    period = slot_s * count
+    idx = SLOT_OWNERS.index(drone_id)
+    period = slot_s * len(SLOT_OWNERS)
     offset = now_s % period
     start = idx * slot_s
     return start <= offset < start + MY_MINUTE_WINDOW_S
@@ -96,7 +98,7 @@ class TakeoffGallery:
         if len(self.entries) < 2:
             return
         acc_x, acc_y = 0.0, 0.0
-        for prev, cur in zip(self.entries, self.entries[1:]):
+        for prev, cur in zip(self.entries, self.entries[1:], strict=False):
             res = compare(cur["image"], prev["image"])
             if res["ok"]:
                 acc_x += res["dx_px"]
@@ -113,22 +115,14 @@ def guide_landing(
     live: Any,
     height_m: float,
     gallery: TakeoffGallery,
-    camera: dict[str, Any],
-    pixhawk: Any,
-) -> bool:
-    """Compute pad offset from nearest takeoff frame and send LANDING_TARGET while 1 m < height <= 15 m."""
-    if not (STOP_GUIDE_M < height_m <= MAX_GUIDE_M):
-        return False
+) -> tuple[float, float] | None:
+    """Pixel offset from the linked takeoff gallery, within the guidance band."""
+    if not STOP_GUIDE_M < height_m <= MAX_GUIDE_M:
+        return None
     ref = gallery.pick_picture(height_m)
     if ref is None:
-        return False
+        return None
     res = compare(live, ref["image"])
     if not res["ok"]:
-        return False
-    dx_px = res["dx_px"] + ref["offset_px"][0]
-    dy_px = res["dy_px"] + ref["offset_px"][1]
-    focal = float(camera["focal_px"])
-    angle_x = math.atan2(dx_px, focal)
-    angle_y = math.atan2(dy_px, focal)
-    pixhawk.send_landing_target(angle_x, angle_y, height_m)
-    return True
+        return None
+    return res["dx_px"] + ref["offset_px"][0], res["dy_px"] + ref["offset_px"][1]

@@ -733,8 +733,8 @@ def test_kits_use_the_lower_count(rig):
     assert rig.c.dispatcher.kits() == 4
 
 
-@pytest.mark.parametrize("in_progress,job", [("1-01", "Delivered"), (None, "Open")])
-def test_x8_restart_around_the_drop(rig, in_progress, job):
+@pytest.mark.parametrize("served,job", [([{"survivor": "1-01", "x": 60, "y": 60}], "Delivered"), ([], "Open")])
+def test_x8_restart_around_the_drop(rig, served, job):
     x8_up(rig)
     rig.survivor("1-01", [60, 60])
     rig.wait(0.5, air("Hovering", kits=5))
@@ -742,7 +742,7 @@ def test_x8_restart_around_the_drop(rig, in_progress, job):
     rig.status("3", **air("Starting", kits=5, target=None, list_number=1)[1])
     rig.send("restarted", drone="3")
     assert rig.job("1-01") == "Unknown" and rig.last("full_state", "3")
-    rig.c._on_full_state({"drone": "3", "list_number": 1, "kits": 5, "served": [], "drop_in_progress": in_progress}, rig.now)
+    rig.c._on_full_state({"drone": "3", "list_number": 1, "kits": 5, "served": served}, rig.now)
     assert rig.job("1-01") == job
 
 

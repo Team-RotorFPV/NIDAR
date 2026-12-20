@@ -96,7 +96,7 @@ class FakeDrone:
     def do_full_state(self, c):
         served = [{"survivor": i, "x": x, "y": y} for i, x, y in self.served]
         self.w.report(self.d, type="full_state", plan_number=self.plan_number, strips_done=self.done,
-                      list_number=self.list_number, kits=self.kits, served=served, drop_in_progress=None)
+                      list_number=self.list_number, kits=self.kits, served=served)
 
     def go_home(self):
         self.state, self.strip, self.target, self.mode = "WaitingToLand", None, None, "GUIDED"

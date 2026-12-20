@@ -214,7 +214,7 @@ class Pi:
         self.ok(m)
         self.links.queue_until_confirmed({
             "type": "full_state", "plan_number": self.plan_number, "strips_done": self.done,
-            "list_number": self.list_number, "kits": self.kits, "served": self.served, "drop_in_progress": None})
+            "list_number": self.list_number, "kits": self.kits, "served": self.served})
 
     def person(self, sid, at, brightness=200):
         """Someone exactly below the drone, seen by the scout, with the picture."""

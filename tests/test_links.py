@@ -43,8 +43,8 @@ EXAMPLES = [
     ({**X8, "type": "extra_person", "count": 1, "x": 1.0, "y": 2.0}, 13),
     ({**HEADER, "type": "full_state", "plan_number": 4, "strips_done": [1, 9, 22]}, 14),
     ({**HEADER, "type": "full_state", "plan_number": None, "strips_done": []}, 11),
-    ({**X8, "type": "full_state", "list_number": 3, "kits": 2, "drop_in_progress": "1-07", "served": [
-        {"survivor": "1-01", "x": 1.0, "y": 2.0}, {"survivor": None, "x": 3.0, "y": 4.0}]}, 14 + 12),
+    ({**X8, "type": "full_state", "list_number": 3, "kits": 2, "served": [
+        {"survivor": "1-01", "x": 1.0, "y": 2.0}, {"survivor": None, "x": 3.0, "y": 4.0}]}, 12 + 12),
     ({**HEADER, "type": "refused", "order_session": 3, "order_number": 777, "reason": "battery low"}, 12),
 ]
 

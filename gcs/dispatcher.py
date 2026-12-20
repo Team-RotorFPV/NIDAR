@@ -281,7 +281,7 @@ class Dispatcher:
         for s in list(self.survivors.all.values()):
             served = any(p.get("survivor") == s["id"] for p in event["served"])
             if s["job"] == "Unknown":
-                served = served or s["id"] == event["drop_in_progress"] or any(
+                served = served or any(
                     not p.get("survivor") and distance([p["x"], p["y"]], [s["x"], s["y"]]) <= self.state.settings["served_m"]
                     for p in event["served"]
                 )

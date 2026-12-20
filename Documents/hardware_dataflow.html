@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>RescueSwarm hardware and data flow</title>
+<style>
+:root { --fg: var(--foreground, #14181c); --bg: var(--background, #fff); --soft: var(--muted-foreground, #56606b);
+  --line: var(--border, #c3cad1); --wifi: var(--info, #1559c7); --radio: var(--warning, #b04a00); }
+body { margin: 0; color: var(--fg); font: 15px/1.5 var(--font-sans, "Segoe UI", sans-serif); }
+figure { margin: 0; overflow-x: auto; }
+svg { display: block; width: 100%; min-width: 660px; height: auto; }
+text { fill: var(--fg); font-size: 12.5px; }
+.name { font-size: 16px; font-weight: 600; } .sub { fill: var(--soft); font-size: 12px; } .zone { font-size: 16px; font-weight: 600; }
+.b { font-weight: 600; } .e { text-anchor: end; } .m { text-anchor: middle; }
+.area { fill: none; stroke: var(--line); stroke-width: 1.5; }
+.box { fill: var(--bg); stroke: var(--fg); stroke-width: 1.8; } .todo { stroke-dasharray: 5 4; }
+.wbox { stroke: var(--wifi); stroke-width: 2.5; } .rbox { stroke: var(--radio); stroke-width: 2.5; }
+.wire, .w, .r { fill: none; stroke-width: 2; } .wire { stroke: var(--fg); } .w { stroke: var(--wifi); } .r { stroke: var(--radio); }
+.air { stroke-width: 3.5; stroke-dasharray: 10 6; }
+.tw { fill: var(--wifi); font-size: 15px; font-weight: 600; } .tr { fill: var(--radio); font-size: 15px; font-weight: 600; }
+figcaption { color: var(--soft); margin-top: 8px; }
+</style>
+</head>
+<body>
+<figure>
+<svg viewBox="0 0 740 1000" role="img" aria-label="On each drone the Pixhawk, webcam, kit release, Wi-Fi module and LoRa module are all connected to the Raspberry Pi. On the ground a Wi-Fi access point and a LoRa module are connected to the laptop. Data flows both ways over Wi-Fi and LoRa.">
+<defs>
+<marker id="hk" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 10 5 0 10z" fill="var(--fg)"/></marker>
+<marker id="hw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="13" markerHeight="13" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 10 5 0 10z" fill="var(--wifi)"/></marker>
+<marker id="hr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="13" markerHeight="13" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 10 5 0 10z" fill="var(--radio)"/></marker>
+</defs>
+
+<rect class="area" x="1" y="1" width="738" height="400" rx="8"/><text class="zone" x="14" y="27">Drone, three of them</text>
+<rect class="area" x="1" y="630" width="738" height="369" rx="8"/><text class="zone" x="14" y="656">Ground</text>
+
+<rect class="box" x="14" y="60" width="106" height="120" rx="4"/><text class="name" x="26" y="88">Pixhawk</text><text class="sub" x="26" y="110">flies the</text><text class="sub" x="26" y="126">drone, GPS,</text><text class="sub" x="26" y="142">battery</text>
+<rect class="box" x="230" y="50" width="310" height="140" rx="4"/><text class="name m" x="385" y="108">Raspberry Pi</text><text class="sub m" x="385" y="130">drone program and Rotor</text>
+<rect class="box" x="630" y="50" width="98" height="54" rx="4"/><text class="name" x="640" y="74">Webcam</text><text class="sub" x="640" y="92">looks down</text>
+<rect class="box todo" x="630" y="130" width="98" height="60" rx="4"/><text class="name" x="640" y="155">Kit spool</text><text class="sub" x="640" y="174">motor, X8</text>
+
+<path class="wire" d="M120 92H228" marker-end="url(#hk)"/><text class="m" x="174" y="68">Position, battery,</text><text class="m" x="174" y="84">mode, height</text>
+<text class="sub m" x="174" y="121">TELEM2 cable</text>
+<path class="wire" d="M230 140H122" marker-end="url(#hk)"/><text class="m" x="174" y="159">Fly, land, strips,</text><text class="m" x="174" y="175">pad position</text>
+<path class="wire" d="M630 77H542" marker-end="url(#hk)"/><text class="m" x="586" y="68">Images</text><text class="sub m" x="586" y="95">USB</text>
+<path class="wire" d="M540 145H628" marker-end="url(#hk)"/><text class="m" x="584" y="136">Turn once</text>
+
+<path class="w" d="M275 190V318" marker-end="url(#hw)"/><path class="w" d="M325 320V192" marker-end="url(#hw)"/>
+<text class="e b" x="262" y="222">To laptop</text><text class="e" x="262" y="238">video, pictures, flight data, reports</text>
+<text class="e b" x="262" y="270">To drone</text><text class="e" x="262" y="286">plan and orders</text>
+<path class="r" d="M445 190V318" marker-end="url(#hr)"/><path class="r" d="M495 320V192" marker-end="url(#hr)"/>
+<text class="b" x="508" y="222">To laptop</text><text x="508" y="238">status and reports</text>
+<text class="b" x="508" y="270">To drone</text><text x="508" y="286">orders</text><text class="sub" x="508" y="308">USB cable</text>
+
+<rect class="box wbox" x="230" y="320" width="140" height="60" rx="4"/><text class="name m" x="300" y="346">Wi-Fi module</text><text class="sub m" x="300" y="365">one per drone</text>
+<rect class="box rbox" x="400" y="320" width="140" height="60" rx="4"/><text class="name m" x="470" y="346">LoRa module</text><text class="sub m" x="470" y="365">Heltec V3</text>
+
+<path class="w air" d="M275 380V664" marker-end="url(#hw)"/><path class="w air" d="M325 670V388" marker-end="url(#hw)"/>
+<text class="tw e" x="262" y="432">Wi-Fi</text>
+<text class="e b" x="262" y="458">To laptop</text><text class="e" x="262" y="475">Live video, found and proof pictures</text><text class="e" x="262" y="492">Position, battery, mode, GPS</text><text class="e" x="262" y="509">Status, person found,</text><text class="e" x="262" y="526">strip and delivery results</text>
+<text class="e b" x="262" y="555">To drone</text><text class="e" x="262" y="572">Fence, strips and settings, before flight</text><text class="e" x="262" y="589">Launch, targets, land, return</text>
+<path class="r air" d="M445 380V664" marker-end="url(#hr)"/><path class="r air" d="M495 670V388" marker-end="url(#hr)"/>
+<text class="tr" x="508" y="432">LoRa, 866 MHz</text>
+<text class="b" x="508" y="458">To laptop</text><text x="508" y="475">Status, person found,</text><text x="508" y="492">strip and delivery results</text>
+<text class="b" x="508" y="555">To drone</text><text x="508" y="572">Launch, strip numbers,</text><text x="508" y="589">targets, land, return</text>
+
+<rect class="box wbox" x="230" y="670" width="140" height="60" rx="4"/><text class="name m" x="300" y="696">Wi-Fi module</text><text class="sub m" x="300" y="715">access point, shared</text>
+<rect class="box rbox" x="400" y="670" width="140" height="60" rx="4"/><text class="name m" x="470" y="696">LoRa module</text><text class="sub m" x="470" y="715">Heltec V3, shared</text>
+
+<path class="w" d="M275 730V868" marker-end="url(#hw)"/><path class="w" d="M325 870V732" marker-end="url(#hw)"/>
+<text class="e b" x="262" y="768">To laptop</text><text class="e" x="262" y="784">video, pictures, flight data, reports</text>
+<text class="e b" x="262" y="816">To drones</text><text class="e" x="262" y="832">plan and orders</text>
+<path class="r" d="M445 730V868" marker-end="url(#hr)"/><path class="r" d="M495 870V732" marker-end="url(#hr)"/>
+<text class="b" x="508" y="768">To laptop</text><text x="508" y="784">status and reports</text>
+<text class="b" x="508" y="816">To drones</text><text x="508" y="832">orders</text><text class="sub" x="508" y="854">USB cable</text>
+
+<rect class="box" x="230" y="870" width="310" height="110" rx="4"/><text class="name m" x="385" y="912">Laptop</text><text class="sub m" x="385" y="934">GCS program decides and shows everything</text><text class="sub m" x="385" y="951">Mission Planner only watches</text>
+</svg>
+<figcaption>Solid lines are connections on the drone or at the laptop. Dashed lines go through the air. The dashed kit spool box is not ready yet.</figcaption>
+</figure>
+</body>
+</html>

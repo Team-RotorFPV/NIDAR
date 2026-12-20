@@ -7,8 +7,8 @@ import time
 from typing import Any
 
 from drone.camera import Camera
-from drone.detector import SeenTwice, find_people, load_detector
-from drone.landing import TakeoffGallery, compare
+from drone.detector import find_people, load_detector
+from drone.landing import TakeoffGallery, guide_landing
 from drone.wifi_sender import encode_jpeg
 
 VALID_JOBS = ("idle", "takeoff_pics", "detect", "centre", "landing")
@@ -27,7 +27,7 @@ def run_vision(
     cam = Camera(source=source, width=camera_cfg["width"], height=camera_cfg["height"])
     cam.start()
     model = load_model_fn(model_path) if model_path else None
-    tracker = SeenTwice()
+    last_frame = None
     gallery = TakeoffGallery()
     job = "idle"
     last_meta: dict[str, Any] = {}
@@ -58,45 +58,32 @@ def run_vision(
                 last_health = now
                 results.put({
                     "type": "health",
-                    "camera": cam.ok,
+                    "camera": cam.ok and frame_item is not None,
                     "vision": model is not None,
                     "job": job,
                 })
-            if frame_item is None:
+            if frame_item is None or frame_item[0] == last_frame:
                 time.sleep(0.05)
                 continue
 
             ts, frame = frame_item
+            last_frame = ts
             if now - last_video >= 0.2:
                 last_video = now
-                results.put({"type": "video", "jpeg": encode_jpeg(frame, quality=60)})
+                results.put({"type": "video", "time": ts, "jpeg": encode_jpeg(frame, quality=60)})
             if job == "takeoff_pics":
                 gallery.save_takeoff_pictures(float(last_meta.get("height_m", 0.0)), frame)
             elif job in ("detect", "centre") and model is not None:
                 dets = find_people(frame, model, min_confidence=min_confidence)
-                if job == "centre":
-                    results.put({"type": "people", "time": ts, "detections": dets})
-                elif dets:
-                    cx, cy = camera_cfg["width"] / 2.0, camera_cfg["height"] / 2.0
-                    for d in dets:
-                        d["center_dist"] = ((d["px"] - cx) ** 2 + (d["py"] - cy) ** 2) ** 0.5
-                    for ev in tracker.update(dets, ts):
-                        results.put({
-                            "type": "sighting", "time": ts, "kind": ev["kind"],
-                            "track": ev["track"], "det": ev["det"], "jpeg": encode_jpeg(frame, quality=85),
-                        })
+                # The parent owns timestamped Pixhawk poses and matches in ground metres.
+                results.put({"type": "people" if job == "centre" else "scan", "time": ts,
+                             "detections": dets, "jpeg": encode_jpeg(frame, quality=85) if dets else None})
             elif job == "landing":
-                height_m = float(last_meta.get("height_m", 0.0))
-                ref = gallery.pick_picture(height_m)
-                if ref is not None:
-                    res = compare(frame, ref["image"])
-                    if res["ok"]:
-                        results.put({
-                            "type": "landing_offset",
-                            "dx_px": res["dx_px"] + ref["offset_px"][0],
-                            "dy_px": res["dy_px"] + ref["offset_px"][1],
-                            "height_m": height_m,
-                        })
+                height = float(last_meta.get("height_m", 0.0))
+                offset = guide_landing(frame, height, gallery)
+                if offset is not None:
+                    results.put({"type": "landing_offset", "dx_px": offset[0], "dy_px": offset[1],
+                                 "height_m": height, "time": ts})
             time.sleep(0.05)
     finally:
         cam.close()
