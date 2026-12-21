@@ -42,8 +42,8 @@ NIDAR/
 │   ├── lora_link.py
 │   ├── settings.py
 │   └── logger.py            writes everything to a log file
+├── desktop/                 Electron launcher, backend supervision and packaging
 ├── gcs/                     laptop
-│   ├── run.py               the one file you run. Starts main.py and restarts it after a crash
 │   ├── main.py
 │   ├── kml_loader.py
 │   ├── planner.py
@@ -87,8 +87,8 @@ NIDAR/
 │   └── pixhawk/             ArduPilot settings for each drone
 ├── models/                  trained detection models
 ├── sim/
-│   ├── mission_sim.py       whole-mission timing and battery simulator, written
-│   └── ...                  fake LoRa and fake camera, to test on one laptop
+│   ├── start.ps1            Gazebo, ArduCopter SITL, Rotor and desktop GCS
+│   └── layers/              Wi-Fi, LoRa, TELEM2 and camera adapters
 ├── tests/
 ├── missions/                KML files
 └── logs/                    one folder per run: log, state, pictures, report
@@ -204,7 +204,7 @@ Mission stages: Setup, Planned, Uploaded, Ready, Running, Finishing, Emergency, 
 
 | File | Function | What it does |
 |---|---|---|
-| `run.py` | `run()` | Starts `main.py` and restarts it after a crash, so the operator does not have to |
+| `desktop/main.js` | `spawnBackend()` | Starts `main.py` and restarts it after a crash, so the operator does not have to |
 | `main.py` | `main()` | Starts everything and runs the loop |
 | | `recover()` | After a restart: asks every drone for its full state before giving any order |
 | `kml_loader.py` | `load_kml(file)` | Reads the boundary points |
@@ -272,13 +272,13 @@ Mission stages: Setup, Planned, Uploaded, Ready, Running, Finishing, Emergency, 
 
 | Program | How it starts | How we interact |
 |---|---|---|
-| GCS | `python -m gcs.run` on the laptop | Browser screen |
+| GCS | `npm --prefix desktop start` on the laptop | Desktop GCS |
 | Drone program | By itself when the drone is powered on | None. Everything comes from the GCS |
 | LoRa boards | By themselves when powered | None |
 | mavlink-router | By itself when the drone is powered on | None |
 | Mission Planner | Opened by hand | Watching only |
 
-If the drone program crashes, the Pi restarts it. If the GCS crashes, `run.py` restarts it, and it restores the mission from disk.
+If the drone program crashes, the Pi restarts it. If the GCS crashes, the desktop launcher restarts it, and it restores the mission from disk.
 
 ## Screen
 

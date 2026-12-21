@@ -110,8 +110,8 @@ The GCS program: connects the links, the Pixhawks, the screen and the picture mo
 | `Runtime.start()` | Starts the Pixhawk threads, the mission loop and LoRa |
 | `Runtime.recover()` | After a restart: read the boundary back, and ask every drone for its full state before any order. |
 | `Runtime.close()` | Closes everything cleanly |
-| `Runtime._run_task(work)` | Runs a background job. If it fails, the program stops and run.py restarts it |
-| `Runtime._fail(problem)` | Stop the program. run.py starts it again, and it goes on from the state on disk. |
+| `Runtime._run_task(work)` | Runs a background job. If it fails, the program stops and the desktop app restarts it |
+| `Runtime._fail(problem)` | Stop the program. The desktop app starts it again, and it goes on from the state on disk. |
 | `Runtime._guard(call)` | For calls from outside _run_task(). A wrong value is the caller's problem, anything else stops the program. |
 | `Runtime._tick()` | The mission loop, 5 times a second |
 | `Runtime._handle(event)` | Gives one event to MissionControl and sends the resulting orders |
@@ -375,14 +375,6 @@ Whose turn it is on LoRa. A drone speaks on LoRa only after it was called.
 | `RadioSchedule.poll_drones()` | Calls one drone after the other, all the time. |
 | `RadioSchedule._next()` | An abort that a drone did not get yet goes first, then the drone that waited longest. |
 | `RadioSchedule.poll(d)` | One turn: at most one queued message, the call, then the drone's report and status. |
-
-## `gcs/run.py`, 44 lines
-
-Starts the GCS, and starts it again after a crash with the same folder, so the mission goes on.
-
-| Function | What it does |
-|---|---|
-| `run(argv)` | Starts main.py and restarts it after a crash, in the same folder |
 
 ## `gcs/strip_manager.py`, 300 lines
 

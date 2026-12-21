@@ -24,6 +24,9 @@ EXAMPLES = [
     ({**HEADER, "type": "call", **BEAT}, 11 + 4),
     ({**HEADER, "type": "order", "order": "land_all"}, 9),
     ({**X8, "type": "kits", "count": 5}, 9),
+    ({**X8, "type": "kits", "count": 10}, 9),
+    ({**X8, "type": "full_state", "list_number": 3, "kits": 0, "served": [
+        {"survivor": f"1-{i:02}", "x": float(i), "y": 2.0} for i in range(1, 11)]}, 72),
     ({**HEADER, "type": "strip_list", "plan_number": 300, "strips": list(range(1, 13))}, 23),
     ({**HEADER, "type": "strip_list", "plan_number": 1, "strips": []}, 11),
     ({**HEADER, "type": "strip_list", "plan_number": 1, "strips": list(range(1, MAX_STRIPS + 1))}, 211),
@@ -40,6 +43,8 @@ EXAMPLES = [
     ({**X8, "type": "delivery", "survivor": "1-07", "result": "delivered", "x": 1.0, "y": 2.0, "kits_left": 4}, 16),
     ({**X8, "type": "delivery", "survivor": "1-07", "result": "nobody_found", "x": None, "y": None,
       "kits_left": None}, 16),
+    ({**X8, "type": "delivery", "survivor": "1-07", "result": "target_lost", "x": 1.0, "y": 2.0, "kits_left": 4}, 16),
+    ({**X8, "type": "delivery", "survivor": "1-07", "result": "centring_failed", "x": 1.0, "y": 2.0, "kits_left": 4}, 16),
     ({**X8, "type": "extra_person", "count": 1, "x": 1.0, "y": 2.0}, 13),
     ({**HEADER, "type": "full_state", "plan_number": 4, "strips_done": [1, 9, 22]}, 14),
     ({**HEADER, "type": "full_state", "plan_number": None, "strips_done": []}, 11),

@@ -6,6 +6,7 @@ import hashlib
 import heapq
 import json
 import math
+import secrets
 from typing import Any, Sequence
 
 from shapely.geometry import GeometryCollection, LineString, MultiLineString, MultiPolygon, Point, Polygon
@@ -543,6 +544,8 @@ def _validate_connectors(
 
 def _setup_payload(data: dict[str, Any]) -> dict[str, Any]:
     payload = {k: data[k] for k in _SETUP_KEYS}
+    if "mission_id" in data:
+        payload["mission_id"] = str(data["mission_id"])
     payload["origin"] = [float(payload["origin"][0]), float(payload["origin"][1])]
     payload["version"] = int(payload["version"])
     payload["strip_wp_index"] = {
@@ -550,6 +553,13 @@ def _setup_payload(data: dict[str, Any]) -> dict[str, Any]:
         for sid, idx_map in payload["strip_wp_index"].items()
     }
     return payload
+
+
+def new_mission(plan: dict[str, Any]) -> dict[str, Any]:
+    """Tag a plan with a fresh mission ID so re-planning the same field resets drone progress."""
+    out = {**plan, "mission_id": secrets.token_hex(8)}
+    out["checksum"] = recompute_checksum(out)
+    return out
 
 
 def recompute_checksum(data: dict[str, Any]) -> str:

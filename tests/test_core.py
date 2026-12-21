@@ -461,14 +461,16 @@ def found(rig, *args, **fields):
     return list(rig.state["survivors"].values())
 
 
-def test_no_picture_confirms_after_3_s_and_a_late_one_can_doubt_it(rig):
+def test_missing_picture_becomes_doubtful_never_confirmed_and_late_positive_recovers(rig):
     rig.started("1")
     assert found(rig)[0]["status"] == "New"
-    rig.wait(3)
-    assert rig.state["survivors"]["1-01"]["status"] == "Confirmed"
+    rig.wait(3.5)
+    assert rig.state["survivors"]["1-01"]["status"] == "Doubtful"
+    assert rig.c.report()["survivors"][0]["laptop_detected"] is None
     rig.send("picture", report="1-01", path="a.jpg", time=T0)
     rig.send("picture_result", report="1-01", person=False, time=T0)
     assert rig.state["survivors"]["1-01"]["status"] == "Doubtful"
+    assert rig.c.report()["survivors"][0]["laptop_detected"] is False
     found(rig, "2-01", T0 + 20, x=51)
     assert rig.state["survivors"]["1-01"]["status"] == "Doubtful"  # seen again, but the laptop did not agree
     rig.send("picture_result", report="2-01", person=True, time=T0 + 20)
@@ -478,10 +480,134 @@ def test_no_picture_confirms_after_3_s_and_a_late_one_can_doubt_it(rig):
 def test_late_doubt_does_not_call_the_x8_back(rig):
     rig.started("1")
     found(rig)
-    rig.wait(3)
+    rig.send("picture", report="1-01", path="a.jpg", time=T0)
+    rig.send("picture_result", report="1-01", person=True, time=T0)
     rig.c.survivors.set_job("1-01", "Active")
     rig.c.survivors.add_result("1-01", False, T0, rig.now)
     assert rig.state["survivors"]["1-01"]["status"] == "Confirmed"
+
+
+def test_timeout_and_failed_verification_never_confirm_or_dispatch_and_mission_ends(rig):
+    rig.started("1", "3")
+    rig.in_air("1", plan_number=1, strip=1)
+    rig.in_air("3", kits=5)
+    for n in range(1, 9):
+        rig.c.strips.mark_strip(n, "Done")
+    rig.state.set_drone("1", list=[], list_held=[])
+
+    # 1) Missing picture times out -> Doubtful (never Confirmed), not dispatched.
+    found(rig, "1-01", T0, x=60, y=60)
+    # 2) Picture present but model never answers -> times out -> Doubtful.
+    found(rig, "1-02", T0 + 1, x=80, y=60)
+    rig.send("picture", report="1-02", path="b.jpg", time=T0 + 1)
+    # 3) Picture check fails -> immediately Doubtful.
+    found(rig, "1-03", T0 + 2, x=100, y=60)
+    rig.send("picture", report="1-03", path="c.jpg", time=T0 + 2)
+    rig.send("picture_failed", report="1-03", reason="RuntimeError('boom')", time=T0 + 2)
+    assert rig.state["survivors"]["1-03"]["status"] == "Doubtful"
+    assert rig.c.dispatcher.finished(rig.now) is False  # 1-01 and 1-02 still checking
+
+    rig.wait(11, air("Hovering", kits=5), ("1", {"state": "WaitingToLand", "strip": None, "armed": True}))
+    assert all(rig.state["survivors"][i]["status"] == "Doubtful" for i in ("1-01", "1-02", "1-03"))
+    assert rig.last("targets") is None
+    assert rig.c.stage == "Finishing"
+    assert all(row["laptop_detected"] is None for row in rig.c.report()["survivors"])
+
+    # Land both drones -> Done; late positive result updates report.json without restarting mission.
+    rig.wait(3, ("1", {"state": "Landed", "armed": False, "height": 0}),
+             ("3", {"state": "Landed", "armed": False, "height": 0}))
+    assert rig.c.stage == "Done"
+    rig.send("picture_result", report="1-02", person=True, time=T0 + 1)
+    row = next(s for s in rig.c.report()["survivors"] if s["id"] == "1-02")
+    assert row["status"] == "Confirmed" and row["laptop_detected"] is True
+    assert rig.c.stage == "Done"
+
+
+def test_check_image_spatial_match_yolo_full_frame_and_qwen_crop_and_check_target():
+    import numpy as np
+
+    seen = []
+
+    class FakeYolo:
+        def predict(self, image, **options):
+            seen.append(image.shape[:2])
+            boxes = type("B", (), {
+                "xyxy": [[10.0, 10.0, 60.0, 60.0], [530.0, 250.0, 580.0, 310.0]],
+                "conf": [0.99, 0.72],
+            })
+            return [type("R", (), {"boxes": boxes})]
+
+    full = np.zeros((720, 1280, 3), np.uint8)
+    # Target near unrelated object -> rejected even though 0.99 box exists elsewhere in frame.
+    assert check_image(full, FakeYolo(), 0.25, target=(900, 500)) == {
+        "person": False, "confidence": 0.0, "boxes": [],
+    }
+    assert seen[-1] == (720, 1280)
+    # Target inside [530,250,580,310] -> confirmed with 0.72 (NOT unrelated 0.99!).
+    hit = check_image(full, FakeYolo(), 0.25, target=(552, 279))
+    assert hit["person"] is True and hit["confidence"] == 0.72
+    assert hit["boxes"] == [[530.0, 250.0, 580.0, 310.0]]
+
+    # Huge full-frame box covering >25% of frame is rejected even though it contains target.
+    class GiantYolo:
+        def predict(self, image, **options):
+            boxes = type("B", (), {"xyxy": [[0.0, 0.0, 1200.0, 700.0]], "conf": [0.95]})
+            return [type("R", (), {"boxes": boxes})]
+
+    assert check_image(full, GiantYolo(), 0.25, target=(552, 279))["person"] is False
+
+    # Model with check_target gets FULL image and ORIGINAL (px, py).
+    ct_calls = []
+
+    class CheckTargetModel:
+        def check_target(self, image, px, py, min_conf):
+            ct_calls.append((image.shape[:2], px, py, min_conf))
+            return {"person": True, "confidence": 0.88, "boxes": [[530.0, 250.0, 580.0, 310.0]]}
+
+    assert check_image(full, CheckTargetModel(), 0.3, target=(552, 279))["confidence"] == 0.88
+    assert ct_calls == [((720, 1280), 552.0, 279.0, 0.3)]
+
+    # Legacy Qwen check() model receives a clamped local crop and must return a box overlapping target.
+    q_calls = []
+
+    class LegacyQwen:
+        def __init__(self, boxes):
+            self.boxes = boxes
+
+        def check(self, crop, min_conf):
+            q_calls.append(crop.shape[:2])
+            return {"person": True, "confidence": 0.9, "boxes": self.boxes}
+
+    # Crop around (552, 279) with half=160 is x=[392,712], y=[119,439] -> target inside crop is (160, 160).
+    assert check_image(full, LegacyQwen([[0, 0, 40, 40]]), 0.25, target=(552, 279))["person"] is False
+    assert q_calls[-1] == (320, 320)
+    assert check_image(full, LegacyQwen([[0, 0, 320, 320]]), 0.25, target=(552, 279))["person"] is False
+    assert check_image(full, LegacyQwen([]), 0.25, target=(552, 279))["person"] is False
+    q_hit = check_image(full, LegacyQwen([[130, 130, 190, 190]]), 0.25, target=(552, 279))
+    assert q_hit == {"person": True, "confidence": 0.9, "boxes": [[522.0, 249.0, 582.0, 309.0]]}
+
+
+def test_repeated_report_id_matches_photo_to_original_timestamp_including_out_of_order(rig):
+    rig.started("1")
+    t_orig = 1797859389.513
+    t_pic = 1797859389.512744
+    t_later = 1797859394.307
+
+    # Normal order: 1-64 reported at (552, 279), updated 4 s later to (598, 353), photo arrives after update.
+    found(rig, "1-64", t_orig, px=552, py=279, x=40.0, y=40.0)
+    found(rig, "1-64", t_later, px=598, py=353, x=43.0, y=40.0)
+    rig.send("picture", report="1-64", path="1-64.jpg", time=t_pic)
+    assert rig.c.survivors.match_report_pixel("1-64", t_pic) == (552.0, 279.0)
+    assert rig.c.survivors.pending_checks() == [("1-64", "1-64.jpg", t_pic, (552.0, 279.0))]
+
+    # Out of order: later report first, then photo, then original report.
+    found(rig, "1-65", t_later, px=598, py=353, x=80.0, y=80.0)
+    rig.send("picture", report="1-65", path="1-65.jpg", time=t_pic)
+    assert rig.c.survivors.match_report_pixel("1-65", t_pic) is None
+    assert [c[0] for c in rig.c.survivors.pending_checks()] == ["1-64"]
+    found(rig, "1-65", t_orig, px=552, py=279, x=80.0, y=80.0)
+    assert rig.c.survivors.match_report_pixel("1-65", t_pic) == (552.0, 279.0)
+    assert ("1-65", "1-65.jpg", t_pic, (552.0, 279.0)) in rig.c.survivors.pending_checks()
 
 
 def test_picture_before_its_report(rig):
@@ -489,6 +615,21 @@ def test_picture_before_its_report(rig):
     rig.send("picture", report="1-01", path="a.jpg", time=T0)
     rig.send("picture_result", report="1-01", person=True, time=T0)
     assert found(rig)[0]["status"] == "Confirmed"
+
+
+def test_better_fix_joins_a_second_track_to_the_active_survivor(rig):
+    rig.started("1")
+    found(rig)
+    rig.c.survivors.set_job("1-01", "Active", active_list=7)
+    rig.wait(1)
+    assert len(found(rig, "1-02", T0 + 1, x=60, px=400)) == 2
+    rig.send("picture", report="1-02", path="second.jpg", time=T0 + 1)
+    rig.send("picture_result", report="1-02", person=True, time=T0 + 1)
+    people = found(rig, "1-02", T0 + 2, x=53)
+    assert len(people) == 1
+    assert people[0]["id"] == "1-01" and people[0]["active_list"] == 7
+    report = rig.c.report()["survivors"][0]
+    assert report["pictures"] == ["second.jpg"] and report["laptop_detected"] is True
 
 
 def test_merging(rig):
@@ -503,6 +644,14 @@ def test_two_people_in_one_image_stay_separate(rig):
     rig.started("1")
     found(rig, "1-01", px=600)
     assert len(found(rig, "1-02", px=700)) == 2  # about 2 m apart
+
+
+def test_better_fix_keeps_tracks_that_shared_an_earlier_frame(rig):
+    rig.started("1")
+    found(rig)
+    rig.wait(1)
+    found(rig, "1-02", T0, x=60, px=400)
+    assert len(found(rig, "1-02", T0 + 2, x=53)) == 2
 
 
 def test_worse_sighting_of_the_same_report_changes_nothing(rig):
@@ -550,6 +699,63 @@ def test_check_image_uses_the_model_and_never_calls_a_broken_picture_empty(tmp_p
     assert check_image(object(), Model([]), 0.25) == {"person": False, "confidence": 0.0}
     with pytest.raises(ValueError):
         check_image(str(tmp_path / "missing.jpg"), Model([0.9]), 0.25)
+
+
+def test_qwen_answer_is_read_and_its_boxes_become_pixels():
+    from gcs.qwen_model import read_answer
+
+    # Qwen gives boxes from 0 to 1000 across the picture: this one is the dummy YOLO found at [1122, 162, 1191, 251]
+    answer = read_answer('{"person": true, "confidence": 0.95, "boxes": [[876, 231, 934, 351]]}', 1280, 720)
+    assert answer["person"] is True and answer["confidence"] == 0.95
+    assert [round(v) for v in answer["boxes"][0]] == [1121, 166, 1196, 253]
+    assert read_answer('Sure: {"person": false, "confidence": 0.8, "boxes": []}', 1280, 720)["person"] is False
+    for reply in ("person (true), 0.95, [876, 231, 932, 354]", '{"person": "yes", "confidence": 0.9}',
+                  '{"person": true, "confidence": 7, "boxes": []}', '{"person": true}'):
+        with pytest.raises(ValueError):  # an answer that is not one is never "nobody"
+            read_answer(reply, 1280, 720)
+
+
+def test_qwen_model_answers_like_yolo_did():
+    import numpy as np
+
+    from gcs.qwen_model import PROMPT, QwenModel
+
+    asked, replies = [], iter(['{"person": false, "confidence": 1, "boxes": []}',  # loading at the start
+                               '{"person": true, "confidence": 0.9, "boxes": [[500, 500, 550, 600]]}',
+                               '{"person": true, "confidence": 0.1, "boxes": [[0, 0, 10, 10]]}'])
+
+    def send(url, body, timeout):
+        asked.append(body)
+        return {"message": {"content": next(replies)}}
+
+    def fetch(url, timeout):
+        return {"models": [{"name": "qwen3.6:35b-a3b"}]}
+
+    model = QwenModel("qwen3.6:35b-a3b", send=send, fetch=fetch)
+    assert len(asked) == 1  # loaded before the first real picture
+    picture = np.zeros((720, 1280, 3), np.uint8)
+    found = check_image(picture, model, 0.25)
+    assert found["person"] is True and found["confidence"] == 0.9 and found["boxes"] == [[640.0, 360.0, 704.0, 432.0]]
+    assert check_image(picture, model, 0.25) == {"person": False, "confidence": 0.0, "boxes": [[0.0, 0.0, 12.8, 7.2]]}
+    question = asked[1]
+    assert question["model"] == "qwen3.6:35b-a3b" and question["messages"][0]["content"] == PROMPT
+    assert question["messages"][0]["images"] and question["options"]["temperature"] == 0
+    with pytest.raises(RuntimeError, match="ollama pull"):
+        QwenModel("qwen3.6:35b-a3b", send=send, fetch=lambda url, timeout: {"models": []})
+
+    def no_ollama(url, timeout):
+        raise OSError("refused")
+
+    with pytest.raises(RuntimeError, match="start Ollama"):
+        QwenModel("qwen3.6:35b-a3b", send=send, fetch=no_ollama)
+
+
+def test_model_name_picks_qwen_and_a_pt_file_picks_yolo(monkeypatch):
+    import gcs.qwen_model
+    from gcs.survivors import load_model
+
+    monkeypatch.setattr(gcs.qwen_model, "QwenModel", lambda name: ("qwen", name))
+    assert load_model("qwen3.6:35b-a3b") == ("qwen", "qwen3.6:35b-a3b")
 
 
 # X8
@@ -687,7 +893,7 @@ def test_return_at_once_with_2_kits(rig):
     assert rig.last("go_wait", "3")
 
 
-def test_doubtful_survivors_wait_until_the_search_is_over(rig):
+def test_doubtful_survivors_are_never_dispatched(rig):
     x8_up(rig)
     rig.survivor("1-01", [60, 60], "Doubtful")
     rig.wait(1, air("Hovering", kits=5), SEARCHING)
@@ -696,7 +902,8 @@ def test_doubtful_survivors_wait_until_the_search_is_over(rig):
         rig.c.strips.mark_strip(n, "Done")
     rig.state.set_drone("1", list=[], list_held=[])
     rig.wait(1, air("Hovering", kits=5), ("1", {"state": "WaitingToLand", "strip": None, "armed": True}))
-    assert rig.last("targets")["targets"][0]["id"] == "1-01"
+    assert rig.last("targets") is None
+    assert rig.c.stage == "Finishing"
 
 
 def delivery(sid, result="delivered", **fields):
@@ -714,7 +921,33 @@ def test_result_twice_takes_one_kit(rig):
     assert rig.state["x8"]["kits"] == 4 and rig.c.survivors.delivered() == 1
 
 
-def test_two_failed_tries_go_to_the_end_of_the_list(rig):
+def test_target_lost_requires_new_evidence_before_redispatch(rig):
+    x8_up(rig)
+    found(rig)
+    rig.send("picture_result", report="1-01", person=True, time=rig.now + 100)
+    assert rig.state["survivors"]["1-01"]["node"] == 1
+    rig.send("delivery", **delivery("1-01", "target_lost"))
+    rig.send("picture_result", report="1-01", person=True, time=rig.now + 100)
+    rig.wait(0.5, air("Hovering", kits=5), SEARCHING)
+    assert rig.job("1-01") == "NotFound" and not rig.state["x8"]["sent"]
+    found(rig, "2-01", rig.now + 5)
+    rig.send("picture_result", report="2-01", person=True, time=rig.now + 5)
+    assert rig.job("1-01") == "Queued"
+    assert rig.c.report()["survivors"][0]["node"] == 1
+
+
+def test_centring_failure_keeps_target_available_for_retry(rig):
+    reason = "centring_failed"
+    x8_up(rig)
+    rig.survivor("1-01", [55, 55])
+    rig.send("delivery", **delivery("1-01", reason))
+    rig.wait(0.5, air("Hovering", kits=5), SEARCHING)
+    assert rig.state["x8"]["sent"][0]["id"] == "1-01"
+    assert rig.c.report()["survivors"][0]["last_failure"] == reason
+    assert not rig.state["survivors"]["1-01"]["kit"]
+
+
+def test_two_failed_releases_require_inspection(rig):
     x8_up(rig)
     rig.survivor("1-01", [55, 55])
     rig.survivor("1-02", [150, 200])
@@ -722,6 +955,7 @@ def test_two_failed_tries_go_to_the_end_of_the_list(rig):
         rig.send("delivery", **delivery("1-01", "release_failed"))
     rig.wait(0.5, air("Hovering", kits=5), SEARCHING)
     assert [t["id"] for t in rig.state["x8"]["sent"]] == ["1-02"]
+    assert rig.job("1-01") == "ReleaseFault"
 
 
 def test_kits_use_the_lower_count(rig):
@@ -753,7 +987,59 @@ def test_extra_person_next_to_the_one_just_served(rig):
     rig.send("extra_person", drone="3", number=1, x=61.5, y=61)  # the same person
     assert list(rig.state["survivors"]) == ["1-01"]
     rig.send("extra_person", drone="3", number=2, x=64.5, y=61)
-    assert rig.state["survivors"]["3-02"]["status"] == "Confirmed"
+    assert rig.state["survivors"]["3-02"]["status"] == "Doubtful"  # unverified until a laptop picture confirms it
+
+
+def test_extra_person_never_promotes_rejected_or_unverified_target(rig):
+    x8_up(rig)
+    rig.survivor("1-01", [60, 60], status="Doubtful")
+    rig.survivor("1-02", [80, 60], status="New", created_at=rig.now)
+    rig.survivor("1-03", [100, 60], status="Confirmed")
+    rig.send("extra_person", drone="3", number=1, x=61.0, y=60.5)
+    rig.send("extra_person", drone="3", number=2, x=81.0, y=60.5)
+    rig.send("extra_person", drone="3", number=3, x=101.0, y=60.5)
+    assert rig.state["survivors"]["1-01"]["status"] == "Doubtful"
+    assert rig.state["survivors"]["1-01"]["x"] == 60
+    assert rig.state["survivors"]["1-02"]["status"] == "New"
+    assert rig.state["survivors"]["1-03"]["status"] == "Confirmed"
+    assert rig.state["survivors"]["1-03"]["x"] == 101.0 and rig.state["survivors"]["1-03"]["exact"] is True
+
+
+def test_picture_model_crash_emits_failed_and_clears_queued_checks(tmp_path):
+    import asyncio
+    import queue
+
+    from gcs.main import PictureModel, Runtime
+
+    model = PictureModel(tmp_path / "m.pt", 0.25)
+
+    class DeadProc:
+        exitcode = 139
+
+        def is_alive(self):
+            return False
+
+    model._process = DeadProc()
+    model._answers = queue.SimpleQueue()
+    model.waiting[("1-01", 100.0)] = ("1-01.jpg", (50.0, 50.0))
+    model.waiting[("1-02", 101.0)] = ("1-02.jpg", (60.0, 60.0))
+
+    async def check():
+        rt = Runtime(tmp_path / "run", model=model, mavlink={})
+        rt.state.update({"plan": make_plan(), "stage": "Running", "started_at": rt.now()})
+        rt._queued_checks = {("1-01", 100.0), ("1-02", 101.0)}
+        rt.control.survivors._create("1-01", [50.0, 50.0], rt.now(), "New", "1")
+        rt.state.update({"survivors": {"1-01": {"sightings": {"1-01": {"x": 50.0, "y": 50.0, "weight": 1.0, "confidence": 0.9, "images": [["1", 100.0]]}}}}})
+        rt.control.survivors.add_picture("1-01", "1-01.jpg", 100.0, rt.now())
+        rt._take_answers()
+        assert ("1-01", 100.0) not in rt._queued_checks
+        assert ("1-02", 101.0) in rt._queued_checks
+        assert ("1-01", 100.0) not in model.waiting
+        assert ("1-02", 101.0) in model.waiting
+        assert rt.state["survivors"]["1-01"]["status"] == "Doubtful"
+        rt.control.log.close()
+
+    asyncio.run(check())
 
 
 # Pad
@@ -795,7 +1081,7 @@ LANDED = ("3", {"state": "Landed", "armed": False, "kits": 0, "battery": 80})
 def test_loaded_launch_needs_the_x8_to_confirm_5_kits_and_counts_down(rig):
     loading(rig)
     rig.survivor("1-01", [60, 60])
-    rig.send("loaded")
+    rig.send("loaded", added=5)
     assert rig.last("kits")["count"] == 5
     rig.wait(5, LANDED, SEARCHING)
     assert rig.state.drone("3")["launch"]["state"] is None  # pressed, but the X8 still says 0
@@ -806,9 +1092,20 @@ def test_loaded_launch_needs_the_x8_to_confirm_5_kits_and_counts_down(rig):
     assert rig.last("launch", "3")
 
 
+def test_loaded_button_stays_while_loading_even_if_a_scout_becomes_due(rig):
+    loading(rig)
+    rig.survivor("1-01", [60, 60])
+    due = ("1", {**SEARCHING[1], "state": "WaitingToLand"})
+    rig.wait(1, LANDED, due)
+    assert not rig.c.pad.safe_to_load(rig.now)  # nobody new would be sent to the pad now
+    assert rig.c.pad.user["why"] == "Loading" and rig.c.pad.loading_open(rig.now)  # but the person there can finish
+    rig.send("loaded", added=5)
+    assert rig.last("kits")["count"] == 5
+
+
 def test_loaded_without_safe_to_load_does_nothing(rig):
     rig.started()
-    rig.send("loaded")
+    rig.send("loaded", added=5)
     assert rig.last("kits") is None
 
 
@@ -963,3 +1260,221 @@ def test_ten_kits_end_the_mission(rig):
         rig.survivor(f"2-{i:02d}", [60 + 10 * i, 100], job="Delivered", kit=True, delivered_at=rig.now)
     rig.wait(0.5, air("Hovering", kits=0), SEARCHING)
     assert rig.c.stage == "Finishing" and rig.last("go_wait", "1")
+
+
+def test_merge_at_exact_limit_and_keep_distinct_people_in_same_photo(rig):
+    rig.started("1")
+    found(rig, "1-01", T0, x=50)
+    assert len(found(rig, "1-02", T0 + 1, x=55.02)) == 2
+    assert len(found(rig, "1-03", T0 + 1, x=55.02)) == 3
+    assert len(found(rig, "1-04", T0 + 2, x=45.0)) == 3
+
+
+def test_latest_picture_answer_wins_and_ties_err_false(rig):
+    rig.started("1")
+    found(rig, "1-01", T0, x=50)
+    rig.send("picture", report="1-01", path="a.jpg", time=T0)
+    rig.send("picture_result", report="1-01", person=True, time=T0)
+    assert rig.state["survivors"]["1-01"]["status"] == "Confirmed"
+
+    # Refuted by a newer sighting at the same spot -> Doubtful; replayed old True stays Doubtful.
+    found(rig, "2-01", T0 + 20, x=51)
+    rig.send("picture", report="2-01", path="b.jpg", time=T0 + 20)
+    rig.send("picture_result", report="2-01", person=False, time=T0 + 20)
+    assert rig.state["survivors"]["1-01"]["status"] == "Doubtful"
+    assert rig.c.report()["survivors"][0]["laptop_detected"] is False
+    rig.send("picture_result", report="1-01", person=True, time=T0)
+    assert rig.state["survivors"]["1-01"]["status"] == "Doubtful"
+
+    # Newer positive on the same report recovers; exact timestamp tie errs toward False.
+    rig.send("picture_result", report="1-01", person=True, time=T0 + 30)
+    assert rig.state["survivors"]["1-01"]["status"] == "Confirmed"
+    assert rig.c.report()["survivors"][0]["laptop_detected"] is True
+    rig.send("picture_result", report="2-01", person=False, time=T0 + 30)
+    assert rig.state["survivors"]["1-01"]["status"] == "Doubtful"
+
+    # A newer False while another picture is pending drops Confirmed to New, not Confirmed or Doubtful.
+    rig.send("picture_result", report="1-01", person=True, time=T0 + 40)
+    assert rig.state["survivors"]["1-01"]["status"] == "Confirmed"
+    found(rig, "1-02", T0 + 45, x=50.5)
+    rig.send("picture", report="1-02", path="c.jpg", time=T0 + 45)
+    rig.send("picture_result", report="2-01", person=False, time=T0 + 41)
+    assert rig.state["survivors"]["1-01"]["status"] == "New"
+
+
+def test_best_route_caps_candidates_and_keeps_first(rig):
+    import time
+
+    rig.started("1")
+    for i in range(25):
+        rig.survivor(f"1-{i:02d}", [-150 + (i % 5) * 70, 30 + (i // 5) * 40])
+    people = list(rig.state["survivors"].values())
+    far = max(people, key=lambda s: distance([0, 0], [s["x"], s["y"]]))
+    started = time.monotonic()
+    cost, route = rig.c.dispatcher.best_route([0, 0], people, 5, first=far)
+    assert time.monotonic() - started < 1.0
+    assert cost < 1e9 and len(route) == 5 and route[0]["id"] == far["id"]
+
+
+def test_second_timeout_stops_repeat_cross_field_trips(rig):
+    x8_up(rig)
+    rig.survivor("1-01", [55, 55])
+    for _ in range(2):
+        rig.send("delivery", **delivery("1-01", "out_of_time"))
+        rig.wait(0.5, air("Hovering", kits=5), SEARCHING)
+    assert rig.job("1-01") == "NotFound"
+    assert not rig.state["x8"]["sent"]
+
+
+def test_set_clock_shifts_pre_start_timestamps(tmp_path):
+    import asyncio
+    import time
+
+    from gcs.main import Runtime
+
+    async def check():
+        rt = Runtime(tmp_path, mavlink={})
+        t0 = rt.now()
+        rt.state.set_drone("1", armed_at=t0, heard_at=t0, links={"wifi": t0})
+        rt.state.note(t0, "boot")
+        rt.facts["1"] = {"heartbeat_at": time.time(), "clock": -1500.0}
+        rt._set_clock()
+        r = rt.state.drone("1")
+        assert rt.state["clock_offset"] == pytest.approx(-1500.0, abs=0.5)
+        assert r["armed_at"] == pytest.approx(t0 - 1500.0, abs=0.5)
+        assert r["links"]["wifi"] == pytest.approx(t0 - 1500.0, abs=0.5)
+        assert rt.state["messages"][0]["time"] == pytest.approx(t0 - 1500.0, abs=0.5)
+        rt.control.log.close()
+
+    asyncio.run(check())
+
+
+def test_node_labels_in_messages_and_retry_reopens_work_while_keeping_delivered(rig):
+    rig.started("1", "2", "3")
+    rig.survivor("1-01", [50, 50], node=1)
+    rig.survivor("2-02", [80, 80], node=2)
+    rig.send("delivery", **delivery("1-01", "delivered"))
+    rig.send("delivery", **delivery("2-02", "target_lost"))
+    texts = [m["text"] for m in rig.state["messages"]]
+    assert "Node 1: delivered" in texts
+    assert "Node 2: target lost" in texts
+    assert not any("1-01:" in t or "2-02:" in t for t in texts)
+
+    # Mark all strips Done and end the mission with plenty of time remaining.
+    for n in rig.c.strips.all:
+        rig.c.strips.mark_strip(int(n), "Done")
+    rig.state.update({"stage": "Done", "ended_at": rig.now, "finish_reason": "all work done"})
+    for d in ("1", "2", "3"):
+        rig.state.set_drone(d, state="Ready", armed=False, launch={"state": None, "since": None, "sent_at": None, "climb_since": None, "armed_seen": False, "countdown": False, "countdown_until": None, "unready_since": None, "reason": None})
+        rig.status(d, state="Ready", armed=False, battery=80, kits=1 if d == "3" else None)
+
+    # Whole-mission continue reopens strips + undelivered NotFound Node 2, keeps Delivered Node 1.
+    assert rig.c.retry_problems(None, rig.now) == []
+    rig.send("retry", drone=None)
+    assert rig.c.stage == "Running" and rig.state["ended_at"] is None
+    assert rig.state["survivors"]["1-01"]["kit"] is True and rig.job("1-01") == "Delivered"
+    assert rig.job("2-02") == "Open" and rig.state["survivors"]["2-02"]["tries"] == 0
+    assert any(s["status"] == "Waiting" for s in rig.c.strips.all.values())
+
+    # Retry is blocked once the mission time limit is reached.
+    rig.now = rig.state["started_at"] + rig.state.settings["all_back_by_s"] + 1
+    assert rig.c.retry_problems("1", rig.now) == ["mission time limit reached"]
+    assert rig.c.retry_problems("3", rig.now) == ["mission time limit reached"]
+
+    # Retry single scout while time remains reopens its sector and queues launch.
+    rig.now = rig.state["started_at"] + 60
+    for n in rig.c.strips.all:
+        rig.c.strips.mark_strip(int(n), "Done")
+    rig.send("checks", drone="1", items=dict.fromkeys(READY_ITEMS, True))
+    rig.send("video", drone="1")
+    for link in ("wifi", "lora"):
+        rig.status("1", link=link, state="Ready", armed=False, battery=80)
+    assert rig.c.retry("1", rig.now) == []
+    assert any(s["status"] == "Waiting" and s["sector"] == 1 for s in rig.c.strips.all.values())
+    assert rig.state.drone("1")["launch"]["state"] == "Waiting"
+
+    # Retry X8 with a confirmed NotFound node and 1 kit left launches with cleared=True.
+    rig.c.survivors.set_job("2-02", "NotFound", not_found_at=rig.now)
+    rig.send("checks", drone="3", items=dict.fromkeys(READY_ITEMS, True))
+    rig.send("video", drone="3")
+    for link in ("wifi", "lora"):
+        rig.status("3", link=link, state="Ready", armed=False, battery=80, kits=1)
+    assert rig.c.retry("3", rig.now) == []
+    assert rig.job("2-02") == "Open" and rig.state["x8"]["cleared"] is True and rig.state["x8"]["kits"] == 1
+
+
+def finish_for_retry(rig):
+    rig.started("1", "2", "3")
+    for n in rig.c.strips.all:
+        rig.c.strips.mark_strip(int(n), "Done")
+    rig.state.update({"stage": "Done", "ended_at": rig.now, "pad": {"user": None}})
+    for d in ("1", "2", "3"):
+        rig.state.set_drone(d, launch=new_launch())
+        rig.ready(d, battery=80)
+    rig.sent.clear()
+
+
+def test_continue_dispatches_new_lists_ignores_old_progress_and_counts_down(rig):
+    finish_for_retry(rig)
+    rig.survivor("1-10", [0, 60], job="NotFound")
+    rig.send("retry", drone=None)
+    assert rig.state["x8"]["cleared"] and rig.c.pad.status != "Loading"
+    assert rig.state.drone("3")["launch"]["state"] == "Waiting"
+    ready = []
+    for d in ("1", "2"):
+        order = rig.last("strip_list", d)
+        assert order and order["strips"]
+        rig.send("full_state", drone=d, plan_number=order["plan_number"] - 1, strips_done=order["strips"])
+        assert all(rig.c.strips.strip(n)["status"] == "Waiting" for n in order["strips"])
+        ready.append((d, dict(state="Ready", battery=80, plan_number=order["plan_number"])))
+    rig.wait(13, *ready, ("3", dict(state="Ready", battery=80)))
+    assert rig.last("launch", "1")
+
+
+def test_expired_or_underpowered_retry_preserves_completed_work(rig):
+    finish_for_retry(rig)
+    rig.ready("1", battery=21)
+    assert rig.c.retry("1", rig.now)
+    assert rig.c.stage == "Done" and rig.c.strips.finished()
+    rig.now += rig.state.settings["all_back_by_s"] + 1
+    assert rig.c.retry(None, rig.now) == ["mission time limit reached"]
+    assert rig.c.stage == "Done" and not rig.sent
+
+
+@pytest.mark.parametrize("start", [1, 3, 5, 7, 10])
+def test_operator_starting_kits(rig, start):
+    rig.state.settings["kits_per_load"] = start
+    rig.ready("1")
+    rig.ready("3", kits=start)
+    rig.send("start")
+    assert rig.state["x8"]["kits"] == start
+    assert rig.c.dispatcher.kits_at_base() == 10 - start
+
+
+@pytest.mark.parametrize("added", [1, 5, 6, 7])
+def test_partial_reload_reserves_only_available_stock_once(rig, added):
+    loading(rig)
+    for i in range(2):
+        rig.survivor(f"1-0{i}", [50 + 10 * i, 40], job="Delivered", kit=True)
+    rig.state.update({"x8": {"kits": 1}})
+    rig.state.set_drone("3", kits=1)
+    for bad in (8, -1, True, 1.5, None):
+        with pytest.raises(ValueError):
+            rig.c.dispatcher.check_reload(bad)
+    rig.send("loaded", added=added)
+    assert rig.last("kits")["count"] == 1 + added
+    assert rig.c.dispatcher.kits_at_base() == 7 - added
+    rig.send("loaded", added=added)
+    assert rig.state["x8"]["kits"] == 1 + added
+    assert rig.c.dispatcher.kits() == 1  # still waiting for the onboard acknowledgement
+    rig.ready("3", kits=1 + added)
+    assert rig.c.dispatcher.kits() == 1 + added
+    assert not rig.c.ready_check("3", rig.now)
+
+
+def test_full_ten_kit_route(rig):
+    rig.started("1")
+    for i in range(10):
+        rig.survivor(f"1-{i:02}", [10 * i, 70])
+    _, route = rig.c.dispatcher.best_route([0, 0], list(rig.c.survivors.all.values()), 10)
+    assert len({s["id"] for s in route}) == 10

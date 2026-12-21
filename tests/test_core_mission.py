@@ -318,7 +318,7 @@ class World:
             loaded = not self.gcs.pad.alarm
             self.person_at_pad = None
             if loaded:
-                self.send({"type": "loaded"})
+                self.send({"type": "loaded", "added": min(5, self.gcs.dispatcher.kits_at_base())})
 
     def check(self):
         low = [d for d, x in self.drones.items()

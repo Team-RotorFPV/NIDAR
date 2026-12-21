@@ -1,0 +1,5 @@
+# Satellite images of the map. Every image that was shown once is kept in map_cache/ and works without internet.
+tile_url: https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}
+attribution: Imagery from Esri, Maxar, Earthstar Geographics and the GIS User Community
+min_zoom: 14                # the area is stored from here
+max_zoom: 19                # to here, when a KML is loaded

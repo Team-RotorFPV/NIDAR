@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>RescueSwarm simulation with translation layers</title>
+<style>
+:root { --fg: var(--foreground, #14181c); --bg: var(--background, #fff); --soft: var(--muted-foreground, #56606b);
+  --line: var(--border, #c3cad1); --wifi: var(--info, #1559c7); --radio: var(--warning, #b04a00); --layer: var(--success, #0a7a3c); }
+body { margin: 0; color: var(--fg); font: 15px/1.5 var(--font-sans, "Segoe UI", sans-serif); }
+figure { margin: 0; overflow-x: auto; }
+svg { display: block; width: 100%; min-width: 660px; height: auto; }
+text { fill: var(--fg); font-size: 12.5px; }
+.name { font-size: 15px; font-weight: 600; } .sub { fill: var(--soft); font-size: 12px; } .zone { font-size: 16px; font-weight: 600; }
+.b { font-weight: 600; } .e { text-anchor: end; } .m { text-anchor: middle; } .g { fill: var(--layer); }
+.area { fill: none; stroke: var(--line); stroke-width: 1.5; }
+.prog { fill: var(--bg); stroke: var(--fg); stroke-width: 2; }
+.sim { fill: var(--bg); stroke: var(--soft); stroke-width: 1.8; stroke-dasharray: 6 4; }
+.layer { fill: var(--bg); stroke: var(--layer); stroke-width: 3; }
+.pi { fill: none; stroke: var(--fg); stroke-width: 1.2; }
+.wire, .w, .r { fill: none; stroke-width: 2; } .wire { stroke: var(--fg); } .w { stroke: var(--wifi); } .r { stroke: var(--radio); }
+.air { stroke-width: 3.5; stroke-dasharray: 10 6; }
+.tw { fill: var(--wifi); font-size: 15px; font-weight: 600; } .tr { fill: var(--radio); font-size: 15px; font-weight: 600; }
+figcaption { color: var(--soft); margin-top: 8px; }
+table { border-collapse: collapse; width: 100%; min-width: 560px; font-size: 14px; margin-top: 18px; }
+th, td { text-align: left; vertical-align: top; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); }
+th { font-weight: 600; }
+</style>
+</head>
+<body>
+<figure>
+<svg viewBox="0 0 740 1012" role="img" aria-label="Three drones, each with its own ArduCopter SITL, Gazebo camera, Rotor and drone program running inside that Rotor. Translation layers sit between the programs and the simulated Pixhawk, webcam, Wi-Fi and LoRa. On the laptop the GCS program is connected through its own Wi-Fi and LoRa layers.">
+<defs>
+<marker id="sk" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="var(--fg)"/></marker>
+<marker id="sw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="13" markerHeight="13" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="var(--wifi)"/></marker>
+<marker id="sr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="13" markerHeight="13" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="var(--radio)"/></marker>
+</defs>
+<rect class="prog" x="14" y="6" width="26" height="16" rx="3"/>
+<text class="" x="48" y="19">Our real program, unchanged</text>
+<rect class="layer" x="258" y="6" width="26" height="16" rx="3"/>
+<text class="" x="292" y="19">Translation layer</text>
+<rect class="sim" x="440" y="6" width="26" height="16" rx="3"/>
+<text class="" x="474" y="19">Simulation instead of hardware</text>
+<rect class="sim" x="1" y="40" width="738" height="50" rx="4"/>
+<text class="name m" x="370" y="61.5">Gazebo</text>
+<text class="sub m" x="370" y="77.5">the field, three flying drones, wind, magenta dummies as survivors</text>
+<rect class="area" x="1" y="120" width="214" height="494" rx="8"/>
+<text class="name" x="41" y="143">9-inch scout</text>
+<path class="wire" d="M25 92V152" marker-start="url(#sk)" marker-end="url(#sk)"/>
+<path class="wire" d="M167.5 92V152" marker-end="url(#sk)"/>
+<rect class="sim" x="9.0" y="154" width="95.0" height="42" rx="4"/>
+<text class="b m" x="56.5" y="171.5">ArduCopter</text>
+<text class="b m" x="56.5" y="187.5">SITL</text>
+<rect class="sim" x="112.0" y="154" width="95.0" height="42" rx="4"/>
+<text class="b m" x="159.5" y="171.5">Gazebo</text>
+<text class="b m" x="159.5" y="187.5">camera</text>
+<path class="wire" d="M25 198V246" marker-start="url(#sk)" marker-end="url(#sk)"/>
+<text class="" x="34" y="219">flight data,</text>
+<text class="" x="34" y="234">commands</text>
+<path class="wire" d="M126 198V246" marker-end="url(#sk)"/>
+<text class="" x="135" y="226">images</text>
+<rect class="layer" x="9.0" y="248" width="95.0" height="42" rx="4"/>
+<text class="b g m" x="56.5" y="265.5">TELEM2</text>
+<text class="b g m" x="56.5" y="281.5">layer</text>
+<rect class="layer" x="112.0" y="248" width="95.0" height="42" rx="4"/>
+<text class="b g m" x="159.5" y="265.5">Webcam</text>
+<text class="b g m" x="159.5" y="281.5">layer</text>
+<rect class="prog" x="9" y="336" width="198" height="116" rx="6"/>
+<text class="name" x="19" y="356">Rotor 1</text>
+<path class="wire" d="M25 292V334" marker-start="url(#sk)" marker-end="url(#sk)"/>
+<text class="" x="34" y="318">same</text>
+<rect class="prog" x="19" y="392" width="178" height="50" rx="4"/>
+<text class="name m" x="108" y="413.5">Drone program</text>
+<text class="sub m" x="108" y="429.5">runs inside Rotor 1</text>
+<path class="wire" d="M33 362V390" marker-start="url(#sk)" marker-end="url(#sk)"/>
+<text class="" x="42" y="381">flight data</text>
+<path class="wire" d="M126 292V390" marker-end="url(#sk)"/>
+<text class="" x="135" y="318">video</text>
+<path class="w" d="M25 454V498" marker-start="url(#sw)" marker-end="url(#sw)"/>
+<text class="" x="34" y="480">everything</text>
+<path class="r" d="M126 444V498" marker-start="url(#sr)" marker-end="url(#sr)"/>
+<text class="" x="135" y="473">orders,</text>
+<text class="" x="135" y="488">reports</text>
+<rect class="layer" x="9" y="500" width="95.0" height="42" rx="4"/>
+<text class="b g m" x="56.5" y="517.5">Wi-Fi</text>
+<text class="b g m" x="56.5" y="533.5">layer</text>
+<rect class="layer" x="112.0" y="500" width="95.0" height="42" rx="4"/>
+<text class="b g m" x="159.5" y="517.5">LoRa</text>
+<text class="b g m" x="159.5" y="533.5">layer</text>
+<path class="w" d="M56.5 544V562" marker-start="url(#sw)" marker-end="url(#sw)"/>
+<path class="r" d="M159.5 544V562" marker-start="url(#sr)" marker-end="url(#sr)"/>
+<rect class="sim" x="9" y="564" width="95.0" height="42" rx="4"/>
+<text class="b m" x="56.5" y="581.5">Simulated</text>
+<text class="b m" x="56.5" y="597.5">Wi-Fi</text>
+<rect class="sim" x="112.0" y="564" width="95.0" height="42" rx="4"/>
+<text class="b m" x="159.5" y="581.5">Simulated</text>
+<text class="b m" x="159.5" y="597.5">LoRa</text>
+<rect class="area" x="225" y="120" width="214" height="494" rx="8"/>
+<text class="name" x="265" y="143">7-inch scout</text>
+<path class="wire" d="M249 92V152" marker-start="url(#sk)" marker-end="url(#sk)"/>
+<path class="wire" d="M391.5 92V152" marker-end="url(#sk)"/>
+<rect class="sim" x="233.0" y="154" width="95.0" height="42" rx="4"/>
+<text class="b m" x="280.5" y="171.5">ArduCopter</text>
+<text class="b m" x="280.5" y="187.5">SITL</text>
+<rect class="sim" x="336.0" y="154" width="95.0" height="42" rx="4"/>
+<text class="b m" x="383.5" y="171.5">Gazebo</text>
+<text class="b m" x="383.5" y="187.5">camera</text>
+<path class="wire" d="M249 198V246" marker-start="url(#sk)" marker-end="url(#sk)"/>
+<text class="" x="258" y="219">flight data,</text>
+<text class="" x="258" y="234">commands</text>
+<path class="wire" d="M350 198V246" marker-end="url(#sk)"/>
+<text class="" x="359" y="226">images</text>
+<rect class="layer" x="233.0" y="248" width="95.0" height="42" rx="4"/>
+<text class="b g m" x="280.5" y="265.5">TELEM2</text>
+<text class="b g m" x="280.5" y="281.5">layer</text>
+<rect class="layer" x="336.0" y="248" width="95.0" height="42" rx="4"/>
+<text class="b g m" x="383.5" y="265.5">Webcam</text>
+<text class="b g m" x="383.5" y="281.5">layer</text>
+<rect class="prog" x="233" y="336" width="198" height="116" rx="6"/>
+<text class="name" x="243" y="356">Rotor 2</text>
+<path class="wire" d="M249 292V334" marker-start="url(#sk)" marker-end="url(#sk)"/>
+<text class="" x="258" y="318">same</text>
+<rect class="prog" x="243" y="392" width="178" height="50" rx="4"/>
+<text class="name m" x="332" y="413.5">Drone program</text>
+<text class="sub m" x="332" y="429.5">runs inside Rotor 2</text>
+<path class="wire" d="M257 362V390" marker-start="url(#sk)" marker-end="url(#sk)"/>
+<text class="" x="266" y="381">flight data</text>
+<path class="wire" d="M350 292V390" marker-end="url(#sk)"/>
+<text class="" x="359" y="318">video</text>
+<path class="w" d="M249 454V498" marker-start="url(#sw)" marker-end="url(#sw)"/>
+<text class="" x="258" y="480">everything</text>
+<path class="r" d="M350 444V498" marker-start="url(#sr)" marker-end="url(#sr)"/>
+<text class="" x="359" y="473">orders,</text>
+<text class="" x="359" y="488">reports</text>
+<rect class="layer" x="233" y="500" width="95.0" height="42" rx="4"/>
+<text class="b g m" x="280.5" y="517.5">Wi-Fi</text>
+<text class="b g m" x="280.5" y="533.5">layer</text>
+<rect class="layer" x="336.0" y="500" width="95.0" height="42" rx="4"/>
+<text class="b g m" x="383.5" y="517.5">LoRa</text>
+<text class="b g m" x="383.5" y="533.5">layer</text>
+<path class="w" d="M280.5 544V562" marker-start="url(#sw)" marker-end="url(#sw)"/>
+<path class="r" d="M383.5 544V562" marker-start="url(#sr)" marker-end="url(#sr)"/>
+<rect class="sim" x="233" y="564" width="95.0" height="42" rx="4"/>
+<text class="b m" x="280.5" y="581.5">Simulated</text>
+<text class="b m" x="280.5" y="597.5">Wi-Fi</text>
+<rect class="sim" x="336.0" y="564" width="95.0" height="42" rx="4"/>
+<text class="b m" x="383.5" y="581.5">Simulated</text>
+<text class="b m" x="383.5" y="597.5">LoRa</text>
+<rect class="area" x="449" y="120" width="290" height="494" rx="8"/>
+<text class="name" x="489" y="143">X8 carrier</text>
+<path class="wire" d="M473 92V152" marker-start="url(#sk)" marker-end="url(#sk)"/>
+<path class="wire" d="M594 92V152" marker-end="url(#sk)"/>
+<rect class="sim" x="457.0" y="154" width="86.0" height="42" rx="4"/>
+<text class="b m" x="500" y="171.5">ArduCopter</text>
+<text class="b m" x="500" y="187.5">SITL</text>
+<rect class="sim" x="551.0" y="154" width="86.0" height="42" rx="4"/>
+<text class="b m" x="594" y="171.5">Gazebo</text>
+<text class="b m" x="594" y="187.5">camera</text>
+<path class="wire" d="M473 198V246" marker-start="url(#sk)" marker-end="url(#sk)"/>
+<text class="" x="482" y="219">flight data,</text>
+<text class="" x="482" y="234">commands</text>
+<path class="wire" d="M565 198V246" marker-end="url(#sk)"/>
+<text class="" x="574" y="226">images</text>
+<rect class="layer" x="457.0" y="248" width="86.0" height="42" rx="4"/>
+<text class="b g m" x="500" y="265.5">TELEM2</text>
+<text class="b g m" x="500" y="281.5">layer</text>
+<rect class="layer" x="551.0" y="248" width="86.0" height="42" rx="4"/>
+<text class="b g m" x="594" y="265.5">Webcam</text>
+<text class="b g m" x="594" y="281.5">layer</text>
+<rect class="prog" x="457" y="336" width="274" height="116" rx="6"/>
+<text class="name" x="467" y="356">Rotor 3</text>
+<path class="wire" d="M473 292V334" marker-start="url(#sk)" marker-end="url(#sk)"/>
+<text class="" x="482" y="318">same</text>
+<rect class="prog" x="467" y="392" width="254" height="50" rx="4"/>
+<text class="name m" x="594" y="413.5">Drone program</text>
+<text class="sub m" x="594" y="429.5">runs inside Rotor 3</text>
+<path class="wire" d="M481 362V390" marker-start="url(#sk)" marker-end="url(#sk)"/>
+<text class="" x="490" y="381">flight data</text>
+<path class="wire" d="M565 292V390" marker-end="url(#sk)"/>
+<text class="" x="574" y="318">video</text>
+<rect class="layer" x="645.0" y="248" width="86.0" height="42" rx="4"/>
+<text class="b g m" x="688" y="265.5">Kit drop</text>
+<text class="b g m" x="688" y="281.5">layer</text>
+<path class="wire" d="M659 390V292" marker-end="url(#sk)"/>
+<text class="" x="668" y="318">turn once</text>
+<path class="w" d="M473 454V498" marker-start="url(#sw)" marker-end="url(#sw)"/>
+<text class="" x="482" y="480">everything</text>
+<path class="r" d="M612 444V498" marker-start="url(#sr)" marker-end="url(#sr)"/>
+<text class="" x="621" y="473">orders,</text>
+<text class="" x="621" y="488">reports</text>
+<rect class="layer" x="457" y="500" width="133.0" height="42" rx="4"/>
+<text class="b g m" x="523.5" y="517.5">Wi-Fi</text>
+<text class="b g m" x="523.5" y="533.5">layer</text>
+<rect class="layer" x="598.0" y="500" width="133.0" height="42" rx="4"/>
+<text class="b g m" x="664.5" y="517.5">LoRa</text>
+<text class="b g m" x="664.5" y="533.5">layer</text>
+<path class="w" d="M523.5 544V562" marker-start="url(#sw)" marker-end="url(#sw)"/>
+<path class="r" d="M664.5 544V562" marker-start="url(#sr)" marker-end="url(#sr)"/>
+<rect class="sim" x="457" y="564" width="133.0" height="42" rx="4"/>
+<text class="b m" x="523.5" y="581.5">Simulated</text>
+<text class="b m" x="523.5" y="597.5">Wi-Fi</text>
+<rect class="sim" x="598.0" y="564" width="133.0" height="42" rx="4"/>
+<text class="b m" x="664.5" y="581.5">Simulated</text>
+<text class="b m" x="664.5" y="597.5">LoRa</text>
+<path class="w air" d="M56.5 672V610" marker-end="url(#sw)"/><circle cx="56.5" cy="672" r="5" fill="var(--wifi)"/>
+<path class="w air" d="M280.5 672V610" marker-end="url(#sw)"/><circle cx="280.5" cy="672" r="5" fill="var(--wifi)"/>
+<path class="w air" d="M523.5 672V610" marker-end="url(#sw)"/><circle cx="523.5" cy="672" r="5" fill="var(--wifi)"/>
+<path class="r air" d="M159.5 716V610" marker-end="url(#sr)"/><circle cx="159.5" cy="716" r="5" fill="var(--radio)"/>
+<path class="r air" d="M383.5 716V610" marker-end="url(#sr)"/><circle cx="383.5" cy="716" r="5" fill="var(--radio)"/>
+<path class="r air" d="M664.5 716V610" marker-end="url(#sr)"/><circle cx="664.5" cy="716" r="5" fill="var(--radio)"/>
+<path class="w air" d="M56.5 672H523.5"/><path class="r air" d="M159.5 716H664.5"/>
+<path class="w air" d="M56.5 672V788" marker-end="url(#sw)"/><path class="r air" d="M560 716V788" marker-end="url(#sr)"/><circle cx="560" cy="716" r="5" fill="var(--radio)"/>
+<text class="tw" x="535.5" y="677">Wi-Fi</text>
+<text class="tr" x="163.5" y="736">LoRa, one drone at a time</text>
+<rect class="area" x="1" y="752" width="738" height="258" rx="8"/>
+<text class="name" x="340" y="775">Laptop</text>
+<rect class="sim" x="14" y="790" width="340" height="42" rx="4"/>
+<text class="b m" x="184" y="807.5">Simulated Wi-Fi</text>
+<text class="sub m" x="184" y="823.5">shared by all three drones</text>
+<path class="w" d="M56.5 834V862" marker-start="url(#sw)" marker-end="url(#sw)"/>
+<rect class="layer" x="14" y="864" width="340" height="42" rx="4"/>
+<text class="b g m" x="184" y="881.5">Wi-Fi layer</text>
+<text class="sub m" x="184" y="897.5">acts as the laptop's Wi-Fi</text>
+<rect class="sim" x="400" y="790" width="326" height="42" rx="4"/>
+<text class="b m" x="563" y="807.5">Simulated LoRa</text>
+<text class="sub m" x="563" y="823.5">shared by all three drones</text>
+<path class="r" d="M560 834V862" marker-start="url(#sr)" marker-end="url(#sr)"/>
+<rect class="layer" x="400" y="864" width="326" height="42" rx="4"/>
+<text class="b g m" x="563" y="881.5">LoRa layer</text>
+<text class="sub m" x="563" y="897.5">acts as the LoRa board's USB port</text>
+<path class="w" d="M56.5 908V946" marker-end="url(#sw)"/>
+<text class="" x="65.5" y="932">flight data</text>
+<path class="w" d="M290 908V946" marker-start="url(#sw)" marker-end="url(#sw)"/>
+<text class="" x="299" y="932">everything</text>
+<path class="r" d="M560 908V946" marker-start="url(#sr)" marker-end="url(#sr)"/>
+<text class="" x="569" y="932">orders, reports</text>
+<rect class="prog" x="14" y="948" width="190" height="48" rx="4"/>
+<text class="name m" x="109" y="968.5">Mission Planner</text>
+<text class="sub m" x="109" y="984.5">only watches</text>
+<rect class="prog" x="230" y="948" width="496" height="48" rx="4"/>
+<text class="name m" x="478" y="968.5">GCS program</text>
+<text class="sub m" x="478" y="984.5">the current one, unchanged</text>
+</svg>
+<figcaption>Each drone has its own Rotor with its own drone program inside, like three separate Raspberry Pis. The programs see only the green layers, so nothing in them changes.</figcaption>
+</figure>
+<div style="overflow-x:auto"><table><thead><tr><th>Layer</th><th>Towards the laptop</th><th>Towards the drone</th></tr></thead><tbody><tr><th>TELEM2</th><td>Position, battery, mode, height, GPS</td><td>Fly, land, return, strips, pad position</td></tr><tr><th>Webcam</th><td>Live images from the Gazebo camera</td><td>Nothing</td></tr><tr><th>Kit drop, X8 only</th><td>Nothing, the real spool has no sensor</td><td>Turn the spool once, which drops one kit</td></tr><tr><th>Wi-Fi</th><td>Video, pictures, flight data, status, person found, strip and delivery results</td><td>Fence, strips, settings, launch, targets, land, return</td></tr><tr><th>LoRa</th><td>Status, person found, strip and delivery results</td><td>Launch, strip numbers, targets, land, return</td></tr></tbody></table></div>
+</body>
+</html>

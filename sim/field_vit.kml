@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Placemark>
+    <name>Simulation only — 400 m x 250 m, home 12.9693861, 79.16415 (VIT Vellore)</name>
+    <Polygon>
+      <outerBoundaryIs>
+        <LinearRing>
+          <coordinates>
+            79.162306649,12.969331865,0
+            79.165993351,12.969331865,0
+            79.165993351,12.971591645,0
+            79.162306649,12.971591645,0
+            79.162306649,12.969331865,0
+          </coordinates>
+        </LinearRing>
+      </outerBoundaryIs>
+    </Polygon>
+  </Placemark>
+</kml>

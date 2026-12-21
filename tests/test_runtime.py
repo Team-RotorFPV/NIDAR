@@ -25,7 +25,6 @@ from pymavlink.dialects.v20 import ardupilotmega as mav
 from test_links import Board
 from test_mavlink import FakeArduPilotPeer, _params_for_drone
 
-from gcs import run as gcs_run
 from gcs.main import PictureModel, Runtime, checked_settings
 from gcs.planner import recompute_checksum
 from gcs.screen.server import create_app
@@ -43,10 +42,16 @@ MODES = {"AUTO": 3, "GUIDED": 4, "RTL": 6, "LAND": 9}
 
 
 class SeesBrightPictures:
-    """A model that really looks at the picture: bright means a person."""
+    """A model that really looks at the picture: bright means a person at image centre."""
 
     def predict(self, image, **options):
-        boxes = type("Boxes", (), {"conf": [0.9] if image.mean() > 100 else []})
+        h, w = image.shape[:2]
+        hit = image.mean() > 100
+        # Compact box around image centre (below MAX_FULL_FRAME_BOX_FRAC = 0.25).
+        boxes = type("Boxes", (), {
+            "conf": [0.9] if hit else [],
+            "xyxy": [[w * 0.4, h * 0.4, w * 0.6, h * 0.6]] if hit else [],
+        })
         return [type("Result", (), {"boxes": boxes})]
 
 
@@ -54,8 +59,8 @@ def load_bright(file):
     return SeesBrightPictures()
 
 
-def jpeg(brightness):
-    return cv2.imencode(".jpg", np.full((72, 128, 3), brightness, np.uint8))[1].tobytes()
+def jpeg(brightness, size=(72, 128)):
+    return cv2.imencode(".jpg", np.full((*size, 3), brightness, np.uint8))[1].tobytes()
 
 
 def free_udp_port():
@@ -188,7 +193,7 @@ class Pi:
         self.links.queue_until_confirmed({"type": "delivery", "survivor": t["id"], "result": "delivered",
                                           "x": t["x"] + 0.4, "y": t["y"], "kits_left": self.kits})
         self.x.state, self.target = "Hovering", None
-        self.field.photos.append((self.d, "proof", t["id"], jpeg(120)))
+        self.field.photos.append((self.d, "proof", t["id"], jpeg(120), time.time()))
 
     def do_go_wait(self, m):
         self.ok(m)
@@ -217,13 +222,13 @@ class Pi:
             "list_number": self.list_number, "kits": self.kits, "served": self.served})
 
     def person(self, sid, at, brightness=200):
-        """Someone exactly below the drone, seen by the scout, with the picture."""
+        """Someone exactly below the drone, seen by the scout, with the picture timestamped to the report."""
         now = time.time()
         self.links.queue_until_confirmed({
             "type": "person", "id": sid, "time": now, "confidence": 0.8, "x": at[0], "y": at[1], "height": 25.0,
             "heading": 90.0, "roll": 0.0, "pitch": 0.0, "px": 640, "py": 360})
         if brightness is not None:
-            self.field.photos.append((self.d, "detection", sid, jpeg(brightness)))
+            self.field.photos.append((self.d, "detection", sid, jpeg(brightness, size=(720, 1280)), now))
 
     async def talk(self, url):
         """The control socket. It connects again when it is closed."""
@@ -349,7 +354,7 @@ class Field:
                         await ws.send(jpeg(60))
                         for photo in [p for p in self.photos if p[0] == d]:
                             await ws.send(json.dumps(
-                                {"type": "picture", "kind": photo[1], "id": photo[2], "image_time": time.time()}))
+                                {"type": "picture", "kind": photo[1], "id": photo[2], "image_time": photo[4]}))
                             await ws.send(photo[3])
                             answer = json.loads(await ws.recv())
                             assert answer["ok"], answer
@@ -409,22 +414,24 @@ def test_whole_mission(tmp_path):
             assert f.pis["1"].orders[:2] == ["strip_list", "launch"]
             assert (await f.press("plan"))["ok"] is False and (await f.press("load_kml", kml=KML))["ok"] is False
 
-            # One scout loses Wi-Fi. Its report comes over LoRa and nothing else changes
+            # One scout loses Wi-Fi. Its report comes over LoRa without a picture (never auto-confirmed).
             f.pis["1"].wifi = False
             await f.pis["1"].socket.close()
             f.pis["1"].person("1-01", [60, 100], brightness=None)
             f.pis["2"].person("2-01", [-60, 120], brightness=200)
             f.pis["2"].person("2-02", [-100, 60], brightness=10)
             snap = await f.until(lambda s: len(s["survivors"]) == 3 and s["survivors"]["2-02"]["status"] == "Doubtful"
-                                 and s["survivors"]["1-01"]["status"] == s["survivors"]["2-01"]["status"] == "Confirmed")
+                                 and s["survivors"]["1-01"]["status"] == "Doubtful"
+                                 and s["survivors"]["2-01"]["status"] == "Confirmed")
             assert snap["survivors"]["1-01"]["x"] == pytest.approx(60, abs=0.1)
             picture = snap["images"]["2-01"]["paths"][0]
             assert (await f.http.get(f"/api/pictures/{picture}")).headers["content-type"] == "image/jpeg"
 
-            snap = await f.until(lambda s: all(s["survivors"][i]["job"] == "Delivered" for i in ("1-01", "2-01"))
+            snap = await f.until(lambda s: s["survivors"]["2-01"]["job"] == "Delivered"
                                  and s["survivors"]["2-01"]["proofs"])
             assert snap["survivors"]["2-01"]["exact"] and snap["survivors"]["2-01"]["x"] == pytest.approx(-59.6, abs=0.1)
-            assert f.pis["3"].kits == snap["x8"]["kits"] == 3 and snap["survivors"]["2-02"]["job"] == "Open"
+            assert f.pis["3"].kits == snap["x8"]["kits"] == 4
+            assert snap["survivors"]["1-01"]["job"] == snap["survivors"]["2-02"]["job"] == "Open"
             assert not snap["drones"]["1"]["lost"] and snap["stage"] == "Running"
             assert snap["drones"]["1"]["links"]["lora"] > snap["now"] - 3
 
@@ -433,7 +440,7 @@ def test_whole_mission(tmp_path):
             assert snap["safe_to_approach"] == ["1", "2", "3"]
             assert [f.pis[d].orders[-2:] for d in "123"] == [["return_all", "land"]] * 3
             report = (await f.http.get("/api/report")).json()
-            assert report["kits_delivered"] == 2 and report["finish_reason"] == "return all"
+            assert report["kits_delivered"] == 1 and report["finish_reason"] == "return all"
             assert report == json.loads((f.folder / "report.json").read_text(encoding="utf-8"))
             row = next(s for s in report["survivors"] if s["id"] == "2-01")
             for path in row["pictures"] + row["proofs"]:
@@ -587,7 +594,9 @@ def test_full_disk_stops_the_program_instead_of_flying_on_unsaved_state(tmp_path
 
 
 @pytest.mark.parametrize("change,problem", [
-    ({"settings": {"kits_per_load": 9}}, "cannot be changed"),
+    ({"settings": {"kit_stock": 11}}, "cannot be changed"),
+    ({"settings": {"kits_per_load": 11}}, "must be between"),
+    ({"settings": {"kits_per_load": 2.5}}, "whole number"),
     ({"settings": {"hover_limit_s": True}}, "must be between"),
     ({"settings": {"hover_limit_s": math.nan}}, "must be between"),
     ({"settings": {"strip_spacing_m": 20}}, "overlap less than 20%"),
@@ -606,23 +615,6 @@ def test_settings_change_only_what_was_asked():
 
 
 # The program itself
-
-
-def test_run_starts_it_again_after_a_crash_with_the_same_folder(tmp_path, monkeypatch):
-    started, codes = [], iter([1, 3221225477, 0])
-
-    class Child:
-        def __init__(self, command):
-            started.append(command)
-            (tmp_path / "state.json").write_text("{}")
-
-        def wait(self):
-            return next(codes)
-
-    monkeypatch.setattr(gcs_run.subprocess, "Popen", Child)
-    monkeypatch.setattr(gcs_run, "RESTART_S", 0)
-    assert gcs_run.run(["--folder", str(tmp_path)]) == 0
-    assert len(started) == 3 and started[0] == started[2]
 
 
 def test_the_real_program_runs_and_goes_on_after_it_was_killed(tmp_path):

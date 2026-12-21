@@ -70,8 +70,14 @@ class DroneRadio:
             if msg["type"] == "call":
                 called = True
             elif what == "message":
-                self._on_message(msg)
-                self.links.confirm(msg)
+                try:
+                    self._on_message(msg)
+                except Exception as problem:
+                    print(f"Drone {self.drone_id}: failed to handle {msg.get('type')}: {problem!r}", flush=True)
+                    if self.links._handled.get(msg["number"]) != "refused":
+                        self.refuse(msg, "other reason")
+                else:
+                    self.links.confirm(msg)
         if link == "lora" and called and self.lora is not None:
             for pkt in self.links.due("lora", now, limit=1):
                 self.lora.send(pkt)
@@ -129,7 +135,12 @@ class DroneRadio:
                 await ws.send(pkt)
             if now - last_status >= 0.33:
                 last_status = now
-                await ws.send(self.send_status("wifi", now))
+                try:
+                    status = self.send_status("wifi", now)
+                except ValueError:
+                    status = None  # one status that cannot be built must not stop Wi-Fi for good
+                if status is not None:
+                    await ws.send(status)
             try:
                 await asyncio.wait_for(self._wifi_wake.wait(), timeout=0.15)
             except TimeoutError:

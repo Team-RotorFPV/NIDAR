@@ -1,0 +1,7 @@
+{
+  "configDir": "config_lan",
+  "lan": true,
+  "port": 8000,
+  "loraPort": "socket://127.0.0.1:19100",
+  "resumeFolder": ""
+}

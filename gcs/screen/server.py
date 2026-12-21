@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,11 @@ from fastapi.staticfiles import StaticFiles
 from gcs.image_receiver import LOOPBACK_HOSTS, ImageReceiver
 
 PAGE_DIR = Path(__file__).resolve().parent / "dist"  # built from ui/ with `npm run build`
-TILE_DIR = Path(__file__).resolve().parents[2] / "map_cache"
+TILE_DIR = (
+    Path(os.environ["NIDAR_TILE_DIR"])
+    if os.environ.get("NIDAR_TILE_DIR")
+    else Path(__file__).resolve().parents[2] / "map_cache"
+)
 ALLOWED_ACTIONS = frozenset({
     "load_kml",
     "plan",
@@ -25,6 +30,7 @@ ALLOWED_ACTIONS = frozenset({
     "return_all",
     "land_all",
     "late_launch",
+    "retry",
     "kits_loaded",
 })
 _ALLOWED_ORIGIN_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -122,6 +128,8 @@ def create_app(runtime: Any) -> FastAPI:
             return JSONResponse({"ok": False, "error": "load_kml requires non-empty 'kml' string"}, status_code=400)
         if action_name == "late_launch" and str(data.get("drone")) not in runtime.drones:
             return JSONResponse({"ok": False, "error": "late_launch requires a valid 'drone'"}, status_code=400)
+        if action_name == "retry" and data.get("drone") is not None and str(data["drone"]) not in runtime.drones:
+            return JSONResponse({"ok": False, "error": "retry requires a valid 'drone' or null"}, status_code=400)
 
         try:
             result = await runtime.action(action_name, data)
@@ -138,8 +146,8 @@ def create_app(runtime: Any) -> FastAPI:
         await receiver.receive_images(websocket, drone)
 
     @app.get("/api/video/{drone}")
-    async def get_video(drone: str, request: Request):
-        return await receiver.show_video(drone, request)
+    async def get_video(drone: str) -> Response:
+        return receiver.show_video(drone)
 
     @app.get("/api/pictures/{rel_path:path}")
     async def get_picture(rel_path: str) -> FileResponse:

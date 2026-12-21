@@ -1,0 +1,40 @@
+{
+  "name": "rescueswarm-gcs-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "RescueSwarm GCS Electron desktop shell with bundled Python backend and offline Qwen 3.5 4B vision model",
+  "main": "main.js",
+  "author": "Team Rotor FPV",
+  "scripts": {
+    "start": "electron .",
+    "pack": "electron-builder --win dir"
+  },
+  "devDependencies": {
+    "electron": "^39.2.7",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.teamrotorfpv.rescueswarm.gcs",
+    "productName": "RescueSwarm GCS",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "launcher.html",
+      "icons/icon.png",
+      "icons/icon.ico"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "dir",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "icons/icon.ico",
+      "signAndEditExecutable": false
+    }
+  }
+}

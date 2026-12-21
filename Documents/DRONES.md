@@ -28,7 +28,7 @@ Together the drones weigh 17.6 kg with 5 kits loaded. The limit is 25 kg.
 
 ## Simulation results
 
-From `python sim/mission_sim.py`, 300 random layouts each, on the 400 x 250 m reference arena. Perfect detection and no wind, so real results will be worse. The X8 speed of 8 m/s, the 45 s kit swap and the 90 s battery swap are assumptions.
+Historical estimates from the retired timing simulator, 300 random layouts each, on the 400 x 250 m reference arena. Perfect detection and no wind, so real results will be worse. The X8 speed of 8 m/s, the 45 s kit swap and the 90 s battery swap are assumptions.
 
 | Plan, 10 survivors | All kits delivered | Average end | Under 15 min |
 |---|---|---|---|

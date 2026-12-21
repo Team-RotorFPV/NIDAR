@@ -1,0 +1,11 @@
+# What goes wrong in the simulation. Change and save it while the simulation runs, it works at once.
+# Each line is [drone 1, drone 2, drone 3]
+telem2:
+  works: [yes, yes, yes]
+wifi:
+  works: [yes, yes, yes]
+  delay_ms: [10, 10, 10]
+  loss_pct: [0, 0, 0]       # only flight data. Video and orders repeat lost packets by themselves
+lora:
+  works: [yes, yes, yes]
+  loss_pct: [2, 2, 2]

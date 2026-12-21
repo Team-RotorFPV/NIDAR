@@ -1,0 +1,14 @@
+# 7-inch scout. Replace estimates with flight-test values.
+name: 7-inch scout
+role: scout
+mavlink_id: 2
+pi_mavlink_id: 202          # provisional, must match MAV_GCS_SYSID on the Pixhawk
+battery: {mah: 20000}
+battery_pct_per_min: 3.8    # measure with one hover/cruise test
+height_m: 25
+speed_mps: 6
+
+wifi_ip: null      # leave empty/null if router uses dynamic DHCP
+mavlink_port: 14562         # UDP port on the laptop
+# Logitech Brio 100. Focal length is calculated; measure with a checkerboard.
+camera: {width: 1280, height: 720, focal_px: 1324}

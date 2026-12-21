@@ -48,6 +48,10 @@ class ScoutLogic:
             return False
         self.plan_number = int(plan_number)
         self.strips = [int(n) for n in strips]
+        for n in self.strips:
+            if n != self.current_strip:
+                self._seen_slices.pop(n, None)
+        self.strips_done.difference_update(self.strips)
         self._save_cb()
         return True
 

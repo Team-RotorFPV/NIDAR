@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import queue
 import time
 from typing import Any
@@ -12,6 +13,35 @@ from drone.landing import TakeoffGallery, guide_landing
 from drone.wifi_sender import encode_jpeg
 
 VALID_JOBS = ("idle", "takeoff_pics", "detect", "centre", "landing")
+IDLE_POLL_S = 0.01
+CENTRE_IMGSZ = 256  # stride-32 aligned (264-275 ms on UNO Q); keeps boxes in original image coordinates
+
+
+def _centre_people(frame: Any, model: Any, confidence: float, imgsz: int, height: float) -> list[dict[str, Any]]:
+    """Keep near-ground bodies at aerial scale and map boxes back to the camera."""
+    if not 0 < height < 16:
+        return find_people(frame, model, min_confidence=confidence, imgsz=imgsz)
+    import cv2
+
+    h, w = frame.shape[:2]
+    scale = imgsz / max(h, w) * height / 16
+    rw, rh = max(1, round(w * scale)), max(1, round(h * scale))
+    bw = 32 * math.ceil(imgsz * w / max(h, w) / 32)
+    bh = 32 * math.ceil(imgsz * h / max(h, w) / 32)
+    left, top = (bw - rw) // 2, (bh - rh) // 2
+    small = cv2.resize(frame, (rw, rh), interpolation=cv2.INTER_AREA)
+    padded = cv2.copyMakeBorder(small, top, bh-rh-top, left, bw-rw-left, cv2.BORDER_CONSTANT, value=(114, 114, 114))
+    people = []
+    for det in find_people(padded, model, min_confidence=confidence, imgsz=imgsz):
+        if not (left <= det["px"] < left + rw and top <= det["py"] < top + rh):
+            continue
+        x1, y1, x2, y2 = det["box"]
+        people.append({
+            **det, "px": (det["px"] - left) * w / rw, "py": (det["py"] - top) * h / rh,
+            "box": [max(0, (x1-left)*w/rw), max(0, (y1-top)*h/rh),
+                    min(w, (x2-left)*w/rw), min(h, (y2-top)*h/rh)],
+        })
+    return people
 
 
 def run_vision(
@@ -63,27 +93,41 @@ def run_vision(
                     "job": job,
                 })
             if frame_item is None or frame_item[0] == last_frame:
-                time.sleep(0.05)
+                time.sleep(IDLE_POLL_S)
                 continue
 
             ts, frame = frame_item
             last_frame = ts
-            if now - last_video >= 0.2:
-                last_video = now
-                results.put({"type": "video", "time": ts, "jpeg": encode_jpeg(frame, quality=60)})
+            # Run detection before video JPEG encoding so encoding never eats into frame freshness.
             if job == "takeoff_pics":
                 gallery.save_takeoff_pictures(float(last_meta.get("height_m", 0.0)), frame)
             elif job in ("detect", "centre") and model is not None:
-                dets = find_people(frame, model, min_confidence=min_confidence)
+                imgsz = int(last_meta.get("imgsz", CENTRE_IMGSZ)) if job == "centre" else last_meta.get("imgsz")
+                t0 = time.monotonic()
+                if job == "centre":
+                    dets = _centre_people(frame, model, min_confidence, imgsz, last_meta.get("height_m", 0))
+                else:
+                    dets = find_people(frame, model, min_confidence=min_confidence)
+                infer_s = time.monotonic() - t0
+                h, w = frame.shape[:2]
                 # The parent owns timestamped Pixhawk poses and matches in ground metres.
-                results.put({"type": "people" if job == "centre" else "scan", "time": ts,
-                             "detections": dets, "jpeg": encode_jpeg(frame, quality=85) if dets else None})
+                results.put({
+                    "type": "people" if job == "centre" else "scan",
+                    "time": ts,
+                    "detections": dets,
+                    "infer_s": infer_s,
+                    "imgsz": imgsz,
+                    "frame_size": (int(w), int(h)),
+                    "jpeg": encode_jpeg(frame, quality=85) if job == "detect" and dets else None,
+                })
             elif job == "landing":
                 height = float(last_meta.get("height_m", 0.0))
                 offset = guide_landing(frame, height, gallery)
                 if offset is not None:
                     results.put({"type": "landing_offset", "dx_px": offset[0], "dy_px": offset[1],
                                  "height_m": height, "time": ts})
-            time.sleep(0.05)
+            if now - last_video >= 0.2:
+                last_video = now
+                results.put({"type": "video", "time": ts, "jpeg": encode_jpeg(frame, quality=60)})
     finally:
         cam.close()

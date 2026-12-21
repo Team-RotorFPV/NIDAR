@@ -94,6 +94,9 @@ async def run_wifi_sender(url: str, media: MediaQueue, stop: asyncio.Event | Non
                             ack = json.loads(await asyncio.wait_for(ws.recv(), timeout=5.0))
                             if ack.get("ok"):
                                 media.ack_picture(img_path)
+                            elif ack.get("ok") is False:
+                                print(f"Picture {img_path.name} rejected: {ack.get('error')}", flush=True)
+                                media.ack_picture(img_path)
                             else:
                                 media.requeue(item)
                         except Exception:

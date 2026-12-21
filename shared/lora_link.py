@@ -47,7 +47,7 @@ def decode(frame: bytes) -> bytes:
 class LoraLink:
     """Opens the board again by itself when it was unplugged. Damaged frames are skipped."""
 
-    def __init__(self, port: str, open_port: Callable[..., Any] = serial.Serial):
+    def __init__(self, port: str, open_port: Callable[..., Any] = serial.serial_for_url):
         self.port, self._open_port = port, open_port
         self._serial: Any = None
         self._received: queue.SimpleQueue[bytes] = queue.SimpleQueue()

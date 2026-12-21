@@ -45,6 +45,33 @@ class StripManager:
     def finished(self) -> bool:
         return all(s["status"] in FINAL for s in self.all.values())
 
+    def retry_list(self, d: str, now: float) -> list[int]:
+        """A new sortie only reopens work that fits before the original return deadline."""
+        r, m = self.state.drone(d), self.state.settings
+        if r["battery"] is None:
+            return []
+        elapsed = now - self.state["started_at"]
+        seconds = m["countdown_s"] + self.state.config(d)["height_m"] / m["climb_mps"]
+        route, at = [], PAD
+        for s in sorted(self.all.values(), key=lambda s: s["number"]):
+            if s["sector"] != int(d) or s["status"] not in FINAL or not self._reachable(d, at, s["number"]):
+                continue
+            finish = seconds + self.state.fly_s(d, at, s["start"]) + self.state.fly_s(d, s["start"], s["end"])
+            back = finish + self.state.home_s(d, s["end"])
+            used = self.state.percent_for(d, back + m["wait_allowance_s"] + self.state.land_s(d))
+            if elapsed + back <= m["all_back_by_s"] and r["battery"] - used >= m["battery_low_pct"]:
+                route.append(s["number"])
+                seconds, at = finish, s["end"]
+        return route
+
+    def retry(self, d: str, now: float) -> bool:
+        route = self.retry_list(d, now)
+        if not route or not self.send_list(d, route, now):
+            return False
+        for n in route:
+            self.strip(n).update(status="Waiting", owner=None, percent=None, failed=0, retried=True)
+        return True
+
     # Sending lists
 
     def settled(self, d: str) -> bool:
@@ -134,6 +161,8 @@ class StripManager:
     def add_result(self, d: str, number: int, covered: bool, percent: float | None, now: float) -> None:
         """The scout's answer for one strip. Ground that was covered counts, whoever covered it."""
         strip = self.strip(number)
+        if strip.get("retried") and strip["owner"] != d:
+            return  # a prior sortie cannot finish an unassigned or reassigned strip
         if strip["status"] == "Done" or not (covered or strip["owner"] == d):
             return  # already known, or a late answer for a strip that was given away
         failed = strip["failed"] + (not covered)

@@ -2,7 +2,8 @@
 strip_spacing_m: 19         # 7-inch footprint minus 20%, used for both scouts
 strip_end_margin_m: 5       # strips end this far inside the real boundary
 fence_margin_m: 3
-kits_per_load: 5
+kits_per_load: 5            # initial load, editable before plan upload
+kit_stock: 10               # includes those already on board
 kit_kg: 0.2
 survivor_max: 10
 
@@ -21,7 +22,7 @@ swap_battery_s: 90          # assumed time for both, including the Pi restarting
 link_lost_s: 30             # both links silent
 landing_slot_s: 60          # lost-link landing slot, one drone per minute in turn
 all_back_by_s: 1560         # 26:00, every drone at its waiting point
-hover_limit_s: 60           # X8 with 3 to 5 kits and nobody waiting
+hover_limit_s: 60           # X8 with at least 3 kits and nobody waiting
 delivery_limit_s: 90
 deliver_s: 46               # one delivery without a search, SOFTWARE.md
 turn_s: 6                   # estimated time for one turn between strips
@@ -40,13 +41,14 @@ pilot_near_m: 40            # assumed. A drone flown by the safety pilot blocks 
 merge_m: 5                  # two sightings this close are the same survivor
 served_m: 2                 # no second kit within this distance
 near_pad_m: 5               # assumed. Sightings this close to the pad are the team
-picture_wait_s: 3           # then a survivor counts as confirmed without a picture
-model_wait_s: 10            # assumed. The same when the picture is there but the model does not answer
+picture_wait_s: 3           # missing picture becomes unverified, never confirmed
+model_wait_s: 10            # unanswered check becomes unverified; late positives still count
 model_min_confidence: 0.25
 switch_saving_m: 30         # assumed. The X8 changes its target only if the route gets this much shorter
 
 # What the operator may change on the screen, from and to
 limits:
+  kits_per_load: [1, 10]
   strip_spacing_m: [5, 60]
   fence_margin_m: [1, 20]
   hover_limit_s: [0, 600]

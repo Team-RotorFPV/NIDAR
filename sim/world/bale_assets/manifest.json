@@ -1,0 +1,174 @@
+{
+  "schema_version": 1,
+  "asset_root_rel": "bale_assets",
+  "circumference_segments": 56,
+  "axial_rings": 13,
+  "profiles": {
+    "bale_a": {
+      "visuals": [
+        {
+          "name": "wrap",
+          "mesh": "bale_assets/meshes/bale_a_wrap.obj",
+          "material": {
+            "albedo_map": "bale_assets/textures/bale_wrap_a.png",
+            "normal_map": "bale_assets/textures/bale_wrap_normal.png",
+            "roughness": 0.96,
+            "metalness": 0.0
+          },
+          "stats": {
+            "verts": 741,
+            "tris": 1344,
+            "min": [
+              -0.5088,
+              -1.0009,
+              0.0
+            ],
+            "max": [
+              0.5083,
+              1.0143,
+              1.982
+            ]
+          }
+        },
+        {
+          "name": "caps",
+          "mesh": "bale_assets/meshes/bale_a_caps.obj",
+          "material": {
+            "albedo_map": "bale_assets/textures/bale_cap_a.png",
+            "normal_map": "bale_assets/textures/bale_cap_normal.png",
+            "roughness": 0.97,
+            "metalness": 0.0
+          },
+          "stats": {
+            "verts": 226,
+            "tris": 336,
+            "min": [
+              -0.5144,
+              -0.8737,
+              0.0205
+            ],
+            "max": [
+              0.5145,
+              0.8907,
+              1.8619
+            ]
+          }
+        },
+        {
+          "name": "wisps",
+          "mesh": "bale_assets/meshes/bale_a_wisps.obj",
+          "cast_shadows": false,
+          "material": {
+            "diffuse": [
+              0.46,
+              0.39,
+              0.24,
+              1.0
+            ],
+            "roughness": 0.97,
+            "metalness": 0.0,
+            "double_sided": true
+          },
+          "stats": {
+            "verts": 108,
+            "tris": 54,
+            "min": [
+              -0.5039,
+              -0.9587,
+              0.1009
+            ],
+            "max": [
+              0.5043,
+              0.9842,
+              1.9318
+            ]
+          }
+        }
+      ],
+      "center_z_factor": 0.945
+    },
+    "bale_b": {
+      "visuals": [
+        {
+          "name": "wrap",
+          "mesh": "bale_assets/meshes/bale_b_wrap.obj",
+          "material": {
+            "albedo_map": "bale_assets/textures/bale_wrap_b.png",
+            "normal_map": "bale_assets/textures/bale_wrap_normal.png",
+            "roughness": 0.96,
+            "metalness": 0.0
+          },
+          "stats": {
+            "verts": 741,
+            "tris": 1344,
+            "min": [
+              -0.5089,
+              -1.0466,
+              0.0
+            ],
+            "max": [
+              0.5087,
+              1.0567,
+              1.9268
+            ]
+          }
+        },
+        {
+          "name": "caps",
+          "mesh": "bale_assets/meshes/bale_b_caps.obj",
+          "material": {
+            "albedo_map": "bale_assets/textures/bale_cap_b.png",
+            "normal_map": "bale_assets/textures/bale_cap_normal.png",
+            "roughness": 0.97,
+            "metalness": 0.0
+          },
+          "stats": {
+            "verts": 226,
+            "tris": 336,
+            "min": [
+              -0.5138,
+              -0.9248,
+              0.034
+            ],
+            "max": [
+              0.5143,
+              0.9337,
+              1.8011
+            ]
+          }
+        },
+        {
+          "name": "wisps",
+          "mesh": "bale_assets/meshes/bale_b_wisps.obj",
+          "cast_shadows": false,
+          "material": {
+            "diffuse": [
+              0.46,
+              0.39,
+              0.24,
+              1.0
+            ],
+            "roughness": 0.97,
+            "metalness": 0.0,
+            "double_sided": true
+          },
+          "stats": {
+            "verts": 96,
+            "tris": 48,
+            "min": [
+              -0.5123,
+              -1.0068,
+              0.1229
+            ],
+            "max": [
+              0.515,
+              1.0255,
+              1.8865
+            ]
+          }
+        }
+      ],
+      "center_z_factor": 0.932
+    }
+  }
+}

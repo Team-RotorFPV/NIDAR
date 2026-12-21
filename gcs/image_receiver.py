@@ -6,15 +6,13 @@ import asyncio
 import json
 import math
 import re
-import time
-from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
-from fastapi import HTTPException, Request, WebSocket
-from fastapi.responses import StreamingResponse
+from fastapi import HTTPException, WebSocket
+from fastapi.responses import Response
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
 VALID_KINDS = ("detection", "proof", "proof_high")
@@ -66,35 +64,15 @@ def _read_description(text: str) -> dict[str, Any]:
 
 
 class ImageReceiver:
-    """Receives /ws/media/{drone} frames & photos and streams MJPEG via show_video()."""
+    """Receives /ws/media/{drone} frames & photos, and serves the newest frame via show_video()."""
 
     def __init__(self, runtime: Any) -> None:
         self.runtime = runtime
-        self._frames: dict[str, tuple[bytes, str, float, int]] = {}
-        self._conds: dict[str, asyncio.Condition] = {d: asyncio.Condition() for d in runtime.drones}
+        self._frames: dict[str, tuple[bytes, str]] = {}
         self._pic_seq = 0
 
-    def latest_frame(self, drone: str) -> tuple[bytes, str, float, int] | None:
+    def latest_frame(self, drone: str) -> tuple[bytes, str] | None:
         return self._frames.get(drone)
-
-    async def _wait_next_frame(
-        self, drone: str, after_seq: int, timeout: float = 1.0
-    ) -> tuple[bytes, str, float, int] | None:
-        cond = self._conds.get(drone)
-        if cond is None:
-            return None
-        async with cond:
-            cur = self._frames.get(drone)
-            if cur is not None and cur[3] > after_seq:
-                return cur
-            try:
-                await asyncio.wait_for(
-                    cond.wait_for(lambda: (self._frames.get(drone) or (b"", "", 0.0, 0))[3] > after_seq),
-                    timeout=timeout,
-                )
-            except asyncio.TimeoutError:
-                return None
-            return self._frames.get(drone)
 
     async def _on_video_frame(self, drone: str, raw: bytes) -> bool:
         if len(raw) > MAX_VIDEO_BYTES:
@@ -104,12 +82,7 @@ class ImageReceiver:
         except ValueError:
             return False
 
-        prev = self._frames.get(drone)
-        seq = (prev[3] if prev is not None else 0) + 1
-        self._frames[drone] = (raw, mime, time.time(), seq)
-        cond = self._conds[drone]
-        async with cond:
-            cond.notify_all()
+        self._frames[drone] = (raw, mime)
         await self.runtime.video(drone)
         return True
 
@@ -168,32 +141,10 @@ class ImageReceiver:
             except ValueError as problem:
                 await websocket.send_json({"ok": False, "error": str(problem)})
 
-    async def show_video(self, drone: str, request: Request) -> StreamingResponse:
-        """Stream live MJPEG frames for `drone` to the GCS screen."""
-        if drone not in self.runtime.drones:
-            raise HTTPException(status_code=404, detail="Unknown drone")
-
-        async def _stream() -> AsyncIterator[bytes]:
-            last_seq = 0
-            cur = self.latest_frame(drone)
-            if cur is not None:
-                data, mime, _, last_seq = cur
-                yield (
-                    b"--frame\r\nContent-Type: " + mime.encode("ascii")
-                    + f"\r\nContent-Length: {len(data)}\r\n\r\n".encode("ascii")
-                    + data + b"\r\n"
-                )
-            while True:
-                if await request.is_disconnected():
-                    break
-                nxt = await self._wait_next_frame(drone, last_seq, timeout=1.0)
-                if nxt is None:
-                    continue
-                data, mime, _, last_seq = nxt
-                yield (
-                    b"--frame\r\nContent-Type: " + mime.encode("ascii")
-                    + f"\r\nContent-Length: {len(data)}\r\n\r\n".encode("ascii")
-                    + data + b"\r\n"
-                )
-
-        return StreamingResponse(_stream(), media_type="multipart/x-mixed-replace; boundary=frame")
+    def show_video(self, drone: str) -> Response:
+        """The newest live frame of `drone`. One short answer, never an endless stream: each stream would hold
+        one of the browser's 6 connections to the GCS, and the screen's state requests would wait behind them."""
+        frame = self.latest_frame(drone) if drone in self.runtime.drones else None
+        if frame is None:
+            raise HTTPException(status_code=404, detail="No video")
+        return Response(frame[0], media_type=frame[1])

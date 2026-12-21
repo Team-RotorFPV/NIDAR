@@ -56,7 +56,7 @@ STATES = (
 )
 MODES = {0: "STABILIZE", 2: "ALT_HOLD", 3: "AUTO", 4: "GUIDED", 5: "LOITER", 6: "RTL", 9: "LAND", 16: "POSHOLD",
          17: "BRAKE", 21: "SMART_RTL"}
-RESULTS = ("delivered", "already_delivered", "nobody_found", "out_of_time", "release_failed")
+RESULTS = ("delivered", "already_delivered", "nobody_found", "out_of_time", "release_failed", "centring_failed", "target_lost")
 HEALTH = ("camera", "gps", "wifi", "lora", "vision", "pixhawk_hears_pi")
 FLAGS = HEALTH + ("armed", "pilot", "pixhawk", "heard_lora", "heard_wifi")
 # Reasons for a refused order and for the last error. The text is only for the operator
@@ -64,8 +64,10 @@ REASONS = (
     "other reason", "not possible in this state", "not ready", "on the ground", "in the air", "did not arm",
     "below 10 m", "pilot has control", "battery low", "no setup data", "Pixhawk not answering", "no GPS",
     "camera not working", "detector not working", "disk error", "kit release failed", "outside the fence",
+    "far from the plan",
 )
 NONE_POS, NONE_U8, NONE_U16 = -32768, 255, 65535
+MAX_POSITION_M = 3276.7  # the farthest a position can be from the plan's origin and still fit in a message
 
 
 def program_version() -> str:

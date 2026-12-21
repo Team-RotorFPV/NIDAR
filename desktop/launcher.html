@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline';" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RescueSwarm GCS — Launcher</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #07090d;
+      --surface: rgba(13, 17, 23, 0.9);
+      --card: #0c1016;
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(148, 163, 184, 0.3);
+      --text: #f3f6fb;
+      --text-2: #9ba7b8;
+      --text-3: #647184;
+      --accent: #5ea8ff;
+      --ok: #3fbf74;
+      --danger: #f5b8b6;
+      --danger-bg: #261113;
+      --danger-border: #7a292a;
+      --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      --mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, Consolas, monospace;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; font: 13px/1.45 var(--font); color: var(--text); background: var(--bg); overflow: hidden; }
+    #dots { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; }
+    .shell {
+      position: relative; z-index: 1; height: 100%; display: grid; place-items: center; padding: 24px;
+      background: radial-gradient(circle at 50% 0%, rgba(94, 168, 255, 0.12), transparent 52%);
+    }
+    .panel {
+      position: relative; width: min(760px, 100%); max-height: 92vh; overflow: auto;
+      padding: 28px; border-radius: 14px; background: var(--surface);
+      border: 1px solid var(--border-strong); backdrop-filter: blur(14px);
+      display: flex; flex-direction: column; gap: 20px;
+    }
+    .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .badge { width: 10px; height: 10px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 10px rgba(63, 191, 116, 0.7); }
+    h1 {
+      margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.025em;
+      background: linear-gradient(110deg, #dce5f2 30%, #ffffff 48%, #8bc2ff 58%, #dce5f2 75%);
+      background-size: 240% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
+      animation: shine 6.5s linear infinite;
+    }
+    @keyframes shine { 0% { background-position: 140% 0; } 100% { background-position: -100% 0; } }
+    .subtitle { margin: 4px 0 0; color: var(--text-2); font-size: 13px; }
+    .pill {
+      font: 600 10.5px/1 var(--mono); letter-spacing: 0.05em; text-transform: uppercase;
+      padding: 6px 10px; border-radius: 99px; border: 1px solid var(--border); color: var(--text-2); background: var(--card);
+    }
+    .section-title { font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); margin-bottom: 8px; }
+    .models { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .opt {
+      position: relative; overflow: hidden; text-align: left; cursor: pointer;
+      padding: 13px 14px; border-radius: 10px; background: var(--card); border: 1px solid var(--border);
+      color: var(--text); font: inherit; transition: border-color 140ms ease, background 140ms ease;
+    }
+    .opt:hover { border-color: var(--border-strong); }
+    .opt[aria-checked="true"] { border-color: var(--accent); background: rgba(94, 168, 255, 0.09); }
+    .opt strong { display: block; font-size: 13px; font-weight: 600; }
+    .opt span { display: block; font-size: 11.5px; color: var(--text-2); margin-top: 2px; }
+    .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .row { display: flex; gap: 8px; align-items: center; }
+    label.field { display: flex; flex-direction: column; gap: 5px; }
+    label.field > span { font-size: 11.5px; color: var(--text-2); }
+    input[type="text"], input[type="number"], select {
+      height: 34px; width: 100%; padding: 0 10px; font: 500 13px var(--font);
+      color: var(--text); background: #070a0f; border: 1px solid var(--border-strong); border-radius: 7px; outline: none;
+    }
+    input:focus, select:focus { border-color: var(--accent); }
+    .check { display: flex; align-items: center; gap: 8px; padding: 9px 11px; border-radius: 7px; background: var(--card); border: 1px solid var(--border); cursor: pointer; }
+    .btn {
+      height: 34px; padding: 0 13px; border-radius: 7px; border: 1px solid var(--border-strong);
+      background: #141922; color: var(--text); font: 500 12.5px var(--font); cursor: pointer; white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) { background: #1c222e; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .star {
+      position: relative; padding: 1px; border-radius: 9px; overflow: hidden; align-self: flex-end;
+    }
+    .star::before {
+      content: ""; position: absolute; inset: -180%;
+      background: conic-gradient(from 0deg, transparent 280deg, rgba(94, 168, 255, 0.95) 335deg, transparent 360deg);
+      animation: orbit 3.2s linear infinite;
+    }
+    @keyframes orbit { to { transform: rotate(360deg); } }
+    .launch-btn {
+      position: relative; z-index: 1; height: 40px; padding: 0 26px; border: 0; border-radius: 8px;
+      background: linear-gradient(180deg, #f7faff, #dce6f4); color: #07090d; font: 700 13.5px var(--font); cursor: pointer;
+    }
+    .launch-btn:disabled { opacity: 0.65; cursor: wait; }
+    .footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .status { font-size: 12.5px; color: var(--text-2); }
+    .status strong { color: var(--text); }
+    .error {
+      padding: 10px 12px; border-radius: 8px; background: var(--danger-bg);
+      border: 1px solid var(--danger-border); color: var(--danger); font-size: 12.5px;
+    }
+    .logs {
+      max-height: 140px; overflow: auto; padding: 9px 11px; border-radius: 8px;
+      background: #05070b; border: 1px solid var(--border); font: 11px/1.45 var(--mono); color: var(--text-2);
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <canvas id="dots" aria-hidden="true"></canvas>
+  <main class="shell">
+    <section class="panel" aria-label="RescueSwarm GCS Launcher">
+      <header class="head">
+        <div>
+          <div class="brand"><i class="badge"></i><h1>RescueSwarm GCS</h1></div>
+          <p class="subtitle">Offline ground control station, MAVLink + LoRa router, and vision verification.</p>
+        </div>
+        <span class="pill" id="modePill">Desktop Engine</span>
+      </header>
+
+      <div>
+        <div class="section-title">Picture Verification Model</div>
+        <div class="models" role="radiogroup" aria-label="Picture model">
+          <button type="button" class="opt" role="radio" data-mode="bundled" aria-checked="true">
+            <strong>Qwen 3.5 4B (Bundled)</strong>
+            <span id="bundledHint">Runs offline with bundled Ollama · RTX 4060 ready</span>
+          </button>
+          <button type="button" class="opt" role="radio" data-mode="external" aria-checked="false">
+            <strong>External Ollama Model</strong>
+            <span id="externalHint">Use qwen3.6:35b-a3b or another system Ollama model</span>
+          </button>
+          <button type="button" class="opt" role="radio" data-mode="yolo" aria-checked="false">
+            <strong>YOLO .pt Model</strong>
+            <span>Pick a local PyTorch weights file</span>
+          </button>
+          <button type="button" class="opt" role="radio" data-mode="none" aria-checked="false">
+            <strong>No Picture Model</strong>
+            <span>Fast start; pictures stay unverified</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="externalRow" class="hidden">
+        <label class="field">
+          <span>External Ollama model name</span>
+          <div class="row">
+            <input id="externalModel" type="text" value="qwen3.6:35b-a3b" placeholder="qwen3.6:35b-a3b" />
+            <button type="button" class="btn" id="checkOllamaBtn">Check</button>
+          </div>
+        </label>
+      </div>
+
+      <div id="yoloRow" class="hidden">
+        <label class="field">
+          <span>YOLO .pt weights path</span>
+          <div class="row">
+            <input id="yoloPath" type="text" placeholder="Choose a .pt file..." readonly />
+            <button type="button" class="btn" id="pickYoloBtn">Browse…</button>
+          </div>
+        </label>
+      </div>
+
+      <div>
+        <div class="section-title">Network, Radio &amp; Storage</div>
+        <div class="grid2">
+          <label class="check">
+            <input id="lanToggle" type="checkbox" checked />
+            <span>Accept drones over LAN (<code>--lan</code>)</span>
+          </label>
+          <label class="field">
+            <span>GCS Port</span>
+            <input id="portInput" type="number" min="1024" max="65535" value="8000" />
+          </label>
+          <label class="field">
+            <span>LoRa Port or Socket URL</span>
+            <div class="row">
+              <input id="loraPort" list="loraList" type="text" placeholder="COM5" />
+              <datalist id="loraList"></datalist>
+              <button type="button" class="btn" id="refreshComBtn">Scan</button>
+            </div>
+          </label>
+          <label class="field">
+            <span>Configuration folder</span>
+            <div class="row">
+              <input id="configDir" type="text" placeholder="Bundled config (192.168.10.x)" readonly />
+              <button type="button" class="btn" id="pickConfigBtn">Browse…</button>
+              <button type="button" class="btn" id="clearConfigBtn">Default</button>
+            </div>
+          </label>
+          <label class="field">
+            <span>Mission Folder (optional resume)</span>
+            <div class="row">
+              <input id="resumeFolder" type="text" placeholder="New timestamped folder" readonly />
+              <button type="button" class="btn" id="pickFolderBtn">Resume…</button>
+              <button type="button" class="btn" id="clearFolderBtn">New</button>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <div id="errorBox" class="error hidden" role="alert"></div>
+      <div id="logBox" class="logs hidden" aria-label="Startup logs"></div>
+
+      <footer class="footer">
+        <div class="status" id="statusText">Ready to launch.</div>
+        <div class="star"><button type="button" class="launch-btn" id="launchBtn">Launch GCS</button></div>
+      </footer>
+    </section>
+  </main>
+
+  <script>
+    // Subtle DotGrid canvas
+    (() => {
+      const c = document.getElementById('dots');
+      const ctx = c.getContext('2d');
+      let ptr = { x: -9999, y: -9999 };
+      const draw = () => {
+        const dpr = Math.min(devicePixelRatio || 1, 2);
+        const w = c.clientWidth, h = c.clientHeight;
+        if (c.width !== Math.floor(w * dpr) || c.height !== Math.floor(h * dpr)) {
+          c.width = Math.floor(w * dpr); c.height = Math.floor(h * dpr);
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, w, h);
+        for (let y = 13; y < h; y += 26) {
+          for (let x = 13; x < w; x += 26) {
+            const d = Math.hypot(x - ptr.x, y - ptr.y);
+            const hot = d < 130 ? 1 - d / 130 : 0;
+            ctx.fillStyle = hot ? `rgba(116, 178, 245, ${0.15 + hot * 0.45})` : 'rgba(148, 163, 184, 0.14)';
+            ctx.beginPath();
+            ctx.arc(x, y, 1.15 + hot * 1.1, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      };
+      addEventListener('resize', draw);
+      addEventListener('pointermove', (e) => { ptr = { x: e.clientX, y: e.clientY }; requestAnimationFrame(draw); });
+      draw();
+    })();
+
+    const $ = (id) => document.getElementById(id);
+    let modelMode = 'bundled';
+
+    const syncMode = () => {
+      document.querySelectorAll('.opt').forEach((el) => {
+        el.setAttribute('aria-checked', String(el.dataset.mode === modelMode));
+      });
+      $('externalRow').classList.toggle('hidden', modelMode !== 'external');
+      $('yoloRow').classList.toggle('hidden', modelMode !== 'yolo');
+    };
+
+    document.querySelectorAll('.opt').forEach((el) => {
+      el.addEventListener('click', () => { modelMode = el.dataset.mode; syncMode(); });
+    });
+
+    const loadComPorts = async () => {
+      const ports = await window.desktop.listComPorts();
+      const list = $('loraList');
+      list.innerHTML = '';
+      for (const entry of ports) {
+        const port = typeof entry === 'string' ? entry : entry.port;
+        const label = typeof entry === 'string' ? entry : entry.label;
+        const opt = document.createElement('option');
+        opt.value = port;
+        opt.label = label;
+        list.appendChild(opt);
+      }
+    };
+
+    const checkExternal = async () => {
+      const res = await window.desktop.checkExternalOllama();
+      $('externalHint').textContent = res.ok
+        ? `System Ollama online · ${res.models.join(', ') || 'no models pulled'}`
+        : 'System Ollama offline (will attempt to start on launch)';
+    };
+
+    const appendLog = (entry) => {
+      const box = $('logBox');
+      box.classList.remove('hidden');
+      const div = document.createElement('div');
+      div.textContent = `[${entry.source}] ${entry.line}`;
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+    };
+
+    window.desktop.onLog(appendLog);
+    window.desktop.onPhase(({ text, detail }) => {
+      const el = $('statusText');
+      el.textContent = '';
+      const strong = document.createElement('strong');
+      strong.textContent = text;
+      el.appendChild(strong);
+      if (detail) el.appendChild(document.createTextNode(` · ${detail}`));
+    });
+
+    $('refreshComBtn').addEventListener('click', loadComPorts);
+    $('checkOllamaBtn').addEventListener('click', checkExternal);
+    $('pickYoloBtn').addEventListener('click', async () => {
+      const file = await window.desktop.pickYoloFile();
+      if (file) $('yoloPath').value = file;
+    });
+    $('pickConfigBtn').addEventListener('click', async () => {
+      const dir = await window.desktop.pickConfigDir();
+      if (dir) $('configDir').value = dir;
+    });
+    $('clearConfigBtn').addEventListener('click', () => { $('configDir').value = ''; });
+    $('pickFolderBtn').addEventListener('click', async () => {
+      const folder = await window.desktop.pickResumeFolder();
+      if (folder) $('resumeFolder').value = folder;
+    });
+    $('clearFolderBtn').addEventListener('click', () => { $('resumeFolder').value = ''; });
+
+    $('launchBtn').addEventListener('click', async () => {
+      $('errorBox').classList.add('hidden');
+      $('logBox').innerHTML = '';
+      $('launchBtn').disabled = true;
+      const cfg = {
+        modelMode,
+        externalModel: $('externalModel').value.trim(),
+        yoloPath: $('yoloPath').value.trim(),
+        lan: $('lanToggle').checked,
+        port: Number($('portInput').value || 8000),
+        loraPort: $('loraPort').value.trim(),
+        configDir: $('configDir').value.trim(),
+        resumeFolder: $('resumeFolder').value.trim(),
+      };
+      const res = await window.desktop.launch(cfg);
+      if (!res.ok) {
+        $('launchBtn').disabled = false;
+        $('errorBox').textContent = res.error;
+        $('errorBox').classList.remove('hidden');
+        $('statusText').textContent = 'Launch failed — adjust settings and retry.';
+      }
+    });
+
+    (async () => {
+      const info = await window.desktop.getConfig();
+      const c = info.config;
+      modelMode = c.modelMode || 'bundled';
+      $('externalModel').value = c.externalModel || 'qwen3.6:35b-a3b';
+      $('yoloPath').value = c.yoloPath || '';
+      $('lanToggle').checked = Boolean(c.lan);
+      $('portInput').value = c.port || 8000;
+      $('loraPort').value = c.loraPort || '';
+      $('configDir').value = c.configDir || '';
+      $('resumeFolder').value = c.resumeFolder || '';
+      $('modePill').textContent = info.isPackaged ? 'Offline Bundle' : 'Dev Shell';
+      if (!info.hasBundledModel) {
+        $('bundledHint').textContent = 'Bundled model folder missing — run desktop/build.ps1';
+      }
+      syncMode();
+      await loadComPorts();
+      checkExternal();
+    })();
+  </script>
+</body>
+</html>

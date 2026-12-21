@@ -1,0 +1,173 @@
+{
+  "grass_ground": {
+    "source": "https://polyhaven.com/a/grass_ground",
+    "license": "CC0 1.0 Universal (Public Domain)",
+    "authors": {
+      "Charlotte Baglioni": "All"
+    },
+    "resolution": "2k",
+    "files": {
+      "albedo": "albedo.jpg",
+      "normal": "normal.jpg",
+      "roughness": "roughness.jpg"
+    }
+  },
+  "grass_path_2": {
+    "source": "https://polyhaven.com/a/grass_path_2",
+    "license": "CC0 1.0 Universal (Public Domain)",
+    "authors": {
+      "Rob Tuytel": "All"
+    },
+    "resolution": "2k",
+    "files": {
+      "albedo": "albedo.jpg",
+      "normal": "normal.jpg",
+      "roughness": "roughness.jpg"
+    }
+  },
+  "dry_ground_01": {
+    "source": "https://polyhaven.com/a/dry_ground_01",
+    "license": "CC0 1.0 Universal (Public Domain)",
+    "authors": {
+      "Rob Tuytel": "All"
+    },
+    "resolution": "2k",
+    "files": {
+      "albedo": "albedo.jpg",
+      "normal": "normal.jpg",
+      "roughness": "roughness.jpg"
+    }
+  },
+  "riet_01": {
+    "source": "https://polyhaven.com/a/riet_01",
+    "license": "CC0 1.0 Universal (Public Domain)",
+    "authors": {
+      "Rob Tuytel": "All"
+    },
+    "resolution": "1k",
+    "files": {
+      "albedo": "albedo.jpg",
+      "normal": "normal.jpg",
+      "roughness": "roughness.jpg"
+    }
+  },
+  "dirt": {
+    "source": "https://polyhaven.com/a/dirt",
+    "license": "CC0 1.0 Universal (Public Domain)",
+    "authors": {
+      "Charlotte Baglioni": "All"
+    },
+    "resolution": "2k",
+    "files": {
+      "albedo": "albedo.jpg",
+      "normal": "normal.jpg",
+      "roughness": "roughness.jpg"
+    }
+  },
+  "brown_mud_dry": {
+    "source": "https://polyhaven.com/a/brown_mud_dry",
+    "license": "CC0 1.0 Universal (Public Domain)",
+    "authors": {
+      "Rob Tuytel": "All"
+    },
+    "resolution": "2k",
+    "files": {
+      "albedo": "albedo.jpg",
+      "normal": "normal.jpg",
+      "roughness": "roughness.jpg"
+    }
+  },
+  "brown_planks_04": {
+    "source": "https://polyhaven.com/a/brown_planks_04",
+    "license": "CC0 1.0 Universal (Public Domain)",
+    "authors": {
+      "Rob Tuytel": "All"
+    },
+    "resolution": "1k",
+    "files": {
+      "albedo": "albedo.jpg",
+      "normal": "normal.jpg",
+      "roughness": "roughness.jpg"
+    }
+  },
+  "rusty_corrugated_iron": {
+    "source": "https://polyhaven.com/a/rusty_corrugated_iron",
+    "license": "CC0 1.0 Universal (Public Domain)",
+    "authors": {
+      "Charlotte Baglioni": "All"
+    },
+    "resolution": "1k",
+    "files": {
+      "albedo": "albedo.jpg",
+      "normal": "normal.jpg",
+      "roughness": "roughness.jpg"
+    }
+  },
+  "brushed_concrete_2": {
+    "source": "https://polyhaven.com/a/brushed_concrete_2",
+    "license": "CC0 1.0 Universal (Public Domain)",
+    "authors": {
+      "Dario Barresi": "Processing",
+      "Dimitrios Savva": "Photography"
+    },
+    "resolution": "1k",
+    "files": {
+      "albedo": "albedo.jpg",
+      "normal": "normal.jpg",
+      "roughness": "roughness.jpg"
+    }
+  },
+  "eucalyptus_bark": {
+    "source": "https://polyhaven.com/a/eucalyptus_bark",
+    "license": "CC0 1.0 Universal (Public Domain)",
+    "authors": {
+      "Charlotte Baglioni": "All"
+    },
+    "resolution": "1k",
+    "files": {
+      "albedo": "albedo.jpg",
+      "normal": "normal.jpg",
+      "roughness": "roughness.jpg"
+    }
+  },
+  "aerial_grass_rock": {
+    "source": "https://polyhaven.com/a/aerial_grass_rock",
+    "license": "CC0 1.0 Universal (Public Domain)",
+    "authors": {
+      "Rob Tuytel": "All"
+    },
+    "resolution": "2k",
+    "files": {
+      "albedo": "albedo.jpg",
+      "normal": "normal.jpg",
+      "roughness": "roughness.jpg"
+    }
+  },
+  "forrest_ground_01": {
+    "source": "https://polyhaven.com/a/forrest_ground_01",
+    "license": "CC0 1.0 Universal (Public Domain)",
+    "authors": {
+      "Rob Tuytel": "All"
+    },
+    "resolution": "2k",
+    "files": {
+      "albedo": "albedo.jpg",
+      "normal": "normal.jpg",
+      "roughness": "roughness.jpg"
+    }
+  },
+  "thatch_roof_angled": {
+    "source": "https://polyhaven.com/a/thatch_roof_angled",
+    "license": "CC0 1.0 Universal (Public Domain)",
+    "authors": {
+      "Rob Tuytel": "Processing",
+      "Dimitrios Savva": "Photography"
+    },
+    "resolution": "2k",
+    "files": {
+      "albedo": "albedo.jpg",
+      "normal": "normal.jpg",
+      "roughness": "roughness.jpg"
+    }
+  }
+}

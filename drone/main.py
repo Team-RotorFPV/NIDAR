@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from drone.carrier import DELIVERY_STAGES, MAX_CENTER_TRIES, SIDE_STEP_M, CarrierLogic
+from drone.carrier import DELIVERY_STAGES, MAX_STALLED_CORRECTIONS, SIDE_STEP_M, CarrierLogic
 from drone.failsafe import early_return, watch_gcs, watch_process
 from drone.kit_release import KitRelease
 from drone.landing import MAX_GUIDE_M, STOP_GUIDE_M, my_minute
@@ -27,15 +27,16 @@ from drone.scout import ScoutLogic, is_turning
 from drone.detector import SeenTwice
 from shared.camera_math import report_position
 from shared.geo import is_inside
-from drone.vision import run_vision
+from drone.vision import CENTRE_IMGSZ, run_vision
 from drone.wifi_sender import MediaQueue, run_wifi_sender
 from shared.links import next_session
 from shared.lora_link import LoraLink
-from shared.messages import Message
+from shared.messages import MAX_POSITION_M, Message
 from shared.settings import DEFAULT_CONFIG_DIR, load_drones, load_settings
 
-TICK_S = 0.2
+TICK_S = 0.05
 JOB_REPEAT_S = 1.0
+MAX_FRAME_AGE_S = 0.5
 
 
 def _write_json(path: Path, data: dict[str, Any]) -> None:
@@ -96,15 +97,7 @@ class DroneApp:
             "pixhawk_hears_pi": False,
         }
 
-        if self.is_scout:
-            self.logic: ScoutLogic | CarrierLogic = ScoutLogic(
-                self.drone_id, saved=saved.get("logic"), save_cb=self.save_state
-            )
-        else:
-            kits = saved.get("logic", {}).get("kits", mission_cfg["kits_per_load"])
-            self.logic = CarrierLogic(
-                KitRelease.from_driver(kits), saved=saved.get("logic"), save_cb=self.save_state
-            )
+        self.logic = self._new_logic(saved.get("logic") or {}, mission_cfg["kits_per_load"])
 
         self.session = next_session(self.folder / "session.json")
         self.media = MediaQueue(self.folder / "outbox")
@@ -144,12 +137,28 @@ class DroneApp:
     def _active_cfg(self) -> dict[str, Any]:
         return self.setup["drones"][self.drone_id] if self.setup else self.drone_cfg
 
+    def _new_logic(self, saved: dict[str, Any], kits_per_load: int) -> ScoutLogic | CarrierLogic:
+        if self.is_scout:
+            return ScoutLogic(self.drone_id, saved=saved, save_cb=self.save_state)
+        kits = saved.get("kits", kits_per_load)
+        release = self.logic.release if hasattr(self, "logic") else KitRelease.from_driver(kits)  # same motor
+        release.kits = kits
+        return CarrierLogic(release, saved=saved, save_cb=self.save_state)
+
     def save_state(self) -> None:
         _write_json(self.state_path, {"logic": self.logic.dump()})
 
     def save_setup(self, data: dict[str, Any]) -> str | None:
         if self.pixhawk.snapshot()["armed"] is True:
             return "in the air"
+        if not self.setup or self.setup["checksum"] != data["checksum"]:
+            # Another plan is another mission. Old finished strips, delivered spots, kits and list numbers would
+            # mark strips as searched, skip people and make the drone ignore the new GCS's lower numbers.
+            # The plan is locked once the mission starts, so a restart mid-mission keeps its progress.
+            # Only the report counter stays, so report IDs never repeat.
+            keep = {"counter": self.logic.counter} if self.is_scout else {"extra_count": self.logic.extra_count}
+            self.logic = self._new_logic(keep, data["settings"]["kits_per_load"])
+            self.save_state()
         _write_json(self.setup_path, data)
         self.setup = data
         self.mission_cfg = data["settings"]
@@ -189,6 +198,19 @@ class DroneApp:
             return "battery low"
         return None
 
+    def _can_divert(self, st: dict[str, Any]) -> bool:
+        """Allow one route change on a long, level transit, never during an approach."""
+        d = self._deliver
+        return bool(
+            self.state == "Delivering" and d and d["phase"] == "goto" and not d.get("diverted")
+            and not self._return_pending and not self._return_locked and not self._emergency
+            and st["armed"] and st["mode"] == "GUIDED" and self.pixhawk.hears_pixhawk()
+            and not self.pixhawk.pilot_has_control() and st["gps_fix"] >= 3
+            and st["height"] is not None and abs(st["height"] - DELIVERY_STAGES[0][0]) <= 0.6
+            and 0 <= time.time() - st["height_at"] <= 1 and st["x"] is not None
+            and math.hypot(st["x"] - d["target"]["x"], st["y"] - d["target"]["y"]) > 30
+        )
+
     def build_status(self) -> dict[str, Any]:
         st = self.pixhawk.snapshot()
         mono = time.monotonic()
@@ -198,9 +220,11 @@ class DroneApp:
             lora=self.radio.links.is_heard("lora", mono),
             pixhawk_hears_pi=0 <= time.time() - st["echo_at"] < 3.0,
         )
+        # A plan made for another place puts the drone too far from its origin to send. The status still goes out
+        far = any(v is not None and abs(v) > MAX_POSITION_M for v in (st["x"], st["y"]))
         base: dict[str, Any] = {
-            "x": st["x"],
-            "y": st["y"],
+            "x": None if far else st["x"],
+            "y": None if far else st["y"],
             "height": st["height"],
             "battery": st["battery"],
             "mode": st["mode"],
@@ -208,12 +232,14 @@ class DroneApp:
             "armed": st["armed"],
             "pilot": self.pixhawk.pilot_has_control(),
             "health": dict(self.health),
-            "error": self.error,
+            "error": self.error or ("far from the plan" if far else None),
         }
         if self.is_scout:
             base.update(strip=self.logic.current_strip, plan_number=self.logic.plan_number)
         else:
             tgt = self.logic.current_target()
+            if self._can_divert(st):
+                base["state"] = "Flying"  # GCS may now evaluate a shorter route.
             base.update(
                 target=tgt["id"] if tgt else None,
                 list_number=self.logic.list_number,
@@ -258,16 +284,35 @@ class DroneApp:
                 self.radio.refuse(msg, "not possible in this state")
                 return
             if mtype == "strip_list" and self.is_scout:
+                if self.setup is not None and any(
+                    str(n) not in self.setup["strip_wp_index"][self.drone_id] for n in msg["strips"]
+                ):
+                    self.radio.refuse(msg, "not possible in this state")
+                    return
                 changed = self.logic.set_strip_list(msg["strips"], msg["plan_number"])
                 if changed and self.state == "WaitingToLand" and self.logic.strips:
                     self._jump(self.logic.next_strip(), resume=True)
             elif mtype == "targets" and not self.is_scout:
-                changed = self.logic.set_targets(msg["targets"], msg["list_number"])
+                targets = msg["targets"]
+                if self.logic.list_number is not None and msg["list_number"] <= self.logic.list_number:
+                    return
+                d = self._deliver
+                divert = d and (not targets or targets[0]["id"] != d["id"])
+                if divert and (not targets or not self._can_divert(st) or not is_inside(
+                    [[st["x"], st["y"]], [targets[0]["x"], targets[0]["y"]]], self.setup["fence"]
+                )):
+                    self.radio.refuse(msg, "not possible in this state")
+                    return
+                changed = self.logic.set_targets(targets, msg["list_number"])
+                if changed and divert:
+                    tgt = self.logic.current_target()
+                    d.update(id=tgt["id"], target=tgt, diverted=True)
+                    self.pixhawk.go_to(tgt["x"], tgt["y"], DELIVERY_STAGES[0][0])
                 if changed and self.state == "WaitingToLand" and self.logic.current_target():
                     self.state = "Flying"
             return
         if mtype == "kits" and not self.is_scout:
-            if st["armed"] is not False:
+            if st["armed"] is not False or not 1 <= msg["count"] <= self.mission_cfg.get("kit_stock", 10):
                 self.radio.refuse(msg, "not possible in this state")
             else:
                 self.logic.set_kits(msg["count"])
@@ -319,7 +364,7 @@ class DroneApp:
         if self.is_scout and self.state == "Searching":
             return {"job": "detect", "height_m": h}
         if not self.is_scout and self.state == "Delivering":
-            return {"job": "centre", "height_m": h}
+            return {"job": "centre", "height_m": h, "imgsz": CENTRE_IMGSZ}
         return {"job": "idle", "height_m": h}
 
     def _spawn_vision(self) -> Any:
@@ -344,9 +389,10 @@ class DroneApp:
             return
         n = self.logic.current_strip
         if n is not None:
-            strip = next(s for s in self.setup["strips"] if s["number"] == n)
-            progress = self.logic.strip_progress(pose["x"], pose["y"], strip)
-            self.logic.record_frame_on_strip(n, progress)
+            strip = next((s for s in self.setup["strips"] if s["number"] == n), None)
+            if strip is not None:
+                progress = self.logic.strip_progress(pose["x"], pose["y"], strip)
+                self.logic.record_frame_on_strip(n, progress)
         camera = self._active_cfg()["camera"]
 
         def ground(x, y):
@@ -363,9 +409,44 @@ class DroneApp:
                 if hit["kind"] == "new":
                     self.media.enqueue_jpeg("detection", msg["id"], ev["jpeg"], ev["time"])
 
-    def _drain_vision(self, now_mono: float) -> None:
+    @staticmethod
+    def _record_rejection(d: dict[str, Any], ev: dict[str, Any], age: float, category: str, detail: str) -> None:
+        counts = d.setdefault("reject_counts", {})
+        counts[category] = counts.get(category, 0) + 1
+        d["rejection"] = category
+        d["rejection_detail"] = detail
+        d["max_age"] = max(d.get("max_age", 0.0), age)
+        infer = ev.get("infer_s")
+        infer_txt = ""
+        if infer is not None:
+            d["max_infer_s"] = max(d.get("max_infer_s", 0.0), float(infer))
+            infer_txt = f" infer={float(infer):.2f}s"
+        imgsz = ev.get("imgsz")
+        imgsz_txt = f" imgsz={imgsz}" if imgsz is not None else ""
+        size = ev.get("frame_size")
+        size_txt = f" size={size[0]}x{size[1]}" if size else ""
+        dets = len(ev.get("detections") or ())
+        print(
+            f"X8 {d['id']} {d['phase']} stage={d['stage']} t={ev['time']:.3f} age={age:.2f}s"
+            f"{infer_txt}{imgsz_txt}{size_txt} dets={dets}: {detail}",
+            flush=True,
+        )
+
+    @staticmethod
+    def _reject_summary(d: dict[str, Any]) -> str:
+        counts = d.get("reject_counts") or {}
+        if not counts:
+            return "no frames received"
+        parts = [f"{k}={v}" for k, v in sorted(counts.items())]
+        extra = f" max_age={d.get('max_age', 0.0):.2f}s"
+        if "max_infer_s" in d:
+            extra += f" max_infer={d['max_infer_s']:.2f}s"
+        return f"{', '.join(parts)};{extra}"
+
+    def _drain_vision(self, now_mono: float, *, video_only: bool = False) -> None:
         if self._vision_results is None:
             return
+        people_events: list[dict[str, Any]] = []
         while True:
             try:
                 ev = self._vision_results.get_nowait()
@@ -378,7 +459,7 @@ class DroneApp:
             elif kind == "video":
                 self.media.set_video_jpeg(ev["jpeg"])
                 self._last_photo = ev
-            elif self.pixhawk.pilot_has_control():
+            elif video_only or self.pixhawk.pilot_has_control():
                 continue
             elif kind == "scan" and self.state == "Searching" and time.time() - ev["time"] <= 1:
                 self._scan(ev)
@@ -388,62 +469,189 @@ class DroneApp:
                     f = self.drone_cfg["camera"]["focal_px"]
                     self.pixhawk.send_landing_target(math.atan2(ev["dx_px"], f), math.atan2(ev["dy_px"], f), h)
             elif kind == "people" and self.state == "Delivering" and self._deliver:
-                if (
-                    self._deliver["phase"] in ("centre", "search")
-                    and self._deliver["after"] <= ev["time"]
-                    and time.time() - ev["time"] <= 0.5
-                ):
-                    self._step_centre(ev["detections"], now_mono)
+                people_events.append(ev)
 
-    def _step_centre(self, detections: list[dict[str, Any]], now_mono: float) -> None:
+        if not people_events or self.state != "Delivering" or not self._deliver:
+            return
+        d = self._deliver
+        if now_mono - d["started"] >= self.mission_cfg["delivery_limit_s"]:
+            return
+        if d["phase"] not in ("centre", "search"):
+            return
+
+        # Evaluate newest frames first so an older frame in the same tick cannot mask a fresher one.
+        now_utc = time.time()
+        chosen = None
+        for ev in sorted(people_events, key=lambda item: item["time"], reverse=True):
+            age = now_utc - ev["time"]
+            if ev["time"] < d["after"]:
+                self._record_rejection(
+                    d, ev, age, "before movement ended",
+                    f"before movement ended (dt={ev['time'] - d['after']:.2f}s)",
+                )
+            elif age < 0:
+                self._record_rejection(
+                    d, ev, age, "future frame", f"future frame timestamp (age={age:.2f}s)",
+                )
+            elif age > MAX_FRAME_AGE_S:
+                self._record_rejection(
+                    d, ev, age, "stale frame",
+                    f"stale frame (age={age:.2f}s > {MAX_FRAME_AGE_S:.2f}s)",
+                )
+            elif chosen is None:
+                chosen = (ev, age)
+            else:
+                self._record_rejection(
+                    d, ev, age, "superseded", "superseded by newer frame in same tick",
+                )
+        if chosen is None:
+            return
+        ev, age = chosen
+        if not ev["detections"]:
+            h = self.pixhawk.snapshot()["height"]
+            self._record_rejection(d, ev, age, "no detection", f"no detection (h={h})")
+            return
+        result = self._step_centre(
+            ev["detections"], now_mono, frame_time=ev["time"], frame_size=ev.get("frame_size")
+        )
+        if result and self._deliver is d:
+            category, detail = result if isinstance(result, tuple) else (result, result)
+            self._record_rejection(d, ev, age, category, detail)
+        elif self._deliver is d:
+            d["rejection"] = None
+            d["rejection_detail"] = None
+
+    def _step_centre(
+        self,
+        detections: list[dict[str, Any]],
+        now_mono: float,
+        *,
+        frame_time: float | None = None,
+        frame_size: tuple[int, int] | list[int] | None = None,
+    ) -> tuple[str, str] | str | None:
         d = self._deliver
         st = self.pixhawk.snapshot()
-        if not d or st["x"] is None or st["height"] is None or not detections or is_turning(st):
-            return
-        if d["stage"] == 2:
-            if time.time() - st["range_at"] > 1 or not st["range_m"]:
-                return
-            st["height"] = st["range_m"]
+        if not d or d["phase"] not in ("centre", "search"):
+            return "movement pending", f"movement pending (phase={d['phase'] if d else None})"
+        if st["x"] is None or st["height"] is None or st["height"] <= 0:
+            return "missing pose", f"missing pose (x={st['x']}, h={st['height']})"
+        if is_turning(st):
+            return "excessive tilt", f"excessive tilt (roll={st['roll']:.1f}, pitch={st['pitch']:.1f})"
+        if d["stage"] == 2 and not self._at_drop_height(st):
+            h_age = time.time() - st["height_at"]
+            return (
+                "stale or incorrect release altitude",
+                f"stale or incorrect release altitude (h={st['height']:.2f}m, h_age={h_age:.2f}s)",
+            )
         camera = self._active_cfg()["camera"]
+        if frame_size is not None and (int(frame_size[0]), int(frame_size[1])) != (camera["width"], camera["height"]):
+            return (
+                "frame size mismatch",
+                f"frame size mismatch ({frame_size[0]}x{frame_size[1]} != {camera['width']}x{camera['height']})",
+            )
+        pose = st
+        if frame_time is not None:
+            matched = self.pixhawk.position_at(frame_time)
+            if matched is not None:
+                if matched["x"] is None or matched["height"] is None or matched["height"] <= 0:
+                    return "missing pose", f"missing pose at frame time (x={matched['x']}, h={matched['height']})"
+                if is_turning(matched):
+                    return (
+                        "excessive tilt",
+                        f"excessive tilt at frame time (roll={matched['roll']:.1f}, pitch={matched['pitch']:.1f})",
+                    )
+                pose = matched
+            elif getattr(self.pixhawk, "_poses", None):
+                return "no pose at frame time", "no recorded pose within 1.0s of frame time"
         target = d["target"]
         candidates = []
+        invalid_errors: list[str] = []
+        served_count = 0
         for det in detections:
-            x, y = report_position({**st, **det}, camera)
-            if not self.logic.already_served(x, y):
+            try:
+                x, y = report_position({**pose, **det}, camera)
+            except ValueError as exc:
+                invalid_errors.append(str(exc))
+                continue
+            if self.logic.already_served(x, y):
+                served_count += 1
+            else:
                 candidates.append((math.hypot(x - target["x"], y - target["y"]), det, x, y))
         if not candidates:
-            return
+            if invalid_errors and not served_count:
+                return "invalid projection", f"invalid projection ({invalid_errors[0]})"
+            return "no unserved candidate", f"no unserved candidate (served={served_count}, invalid={len(invalid_errors)})"
         candidates.sort(key=lambda item: item[0])
         _, det, x, y = candidates[0]
         for _, _, ex, ey in candidates[1:]:
             if all(math.hypot(ex - t["x"], ey - t["y"]) > 5 for t in self.logic.targets + self._extra_seen):
                 self.radio.queue(self.logic.report_extra_person(ex, ey))
                 self._extra_seen.append(dict(x=ex, y=ey))
-        d.update(phase="centre", seen_at=now_mono, after=time.time() + 0.35)
-        right, ahead = self.logic.centre_offset(det, st["height"], st["roll"], st["pitch"], camera)
+        if d.get("recovering"):
+            d["reacquired"] = True
+        d.update(phase="centre", seen_at=now_mono, acquired=True)
+        d.pop("search_at", None)
+        if pose is st:
+            right, ahead = self.logic.centre_offset(det, st["height"], st["roll"], st["pitch"], camera)
+        else:
+            dx, dy = x - st["x"], y - st["y"]
+            heading = math.radians(st["heading"])
+            right = dx * math.cos(heading) - dy * math.sin(heading)
+            ahead = dx * math.sin(heading) + dy * math.cos(heading)
         off = math.hypot(right, ahead)
         _, limit = DELIVERY_STAGES[d["stage"]]
+        print(f"X8 {d['id']} stage {d['stage']} offset {off:.2f} m, limit {limit:.2f} m", flush=True)
         if off <= limit:
             if d["stage"] < 2:
-                d.update(stage=d["stage"] + 1, tries=0, phase="descend")
+                d.update(stage=d["stage"] + 1, stalled=0, best=math.inf, phase="descend")
                 self.pixhawk.go_to(st["x"], st["y"], DELIVERY_STAGES[d["stage"]][0])
             else:
+                right_step, ahead_step, step_vec = self._pick_sidestep(st)
                 d.update(
                     phase="sidestep",
                     step_from=(st["x"], st["y"]),
                     step_at=now_mono,
                     final=(x, y),
                     heading=math.radians(st["heading"]),
+                    step_vec=step_vec,
                 )
-                self.pixhawk.move_by(SIDE_STEP_M, 0.0)
-        elif d["tries"] < MAX_CENTER_TRIES:
-            d["tries"] += 1
-            self.pixhawk.move_by(right, ahead)
+                self.pixhawk.move_by(right_step, ahead_step)
         else:
-            self._end_delivery(st, "nobody_found")
+            if off < d["best"] - 0.05:
+                d.update(best=off, stalled=0)
+            else:
+                d["stalled"] += 1
+            if d["stalled"] >= MAX_STALLED_CORRECTIONS:
+                self._end_delivery(st, "centring_failed")
+                return None
+            d.update(phase="settle", move_from=(st["x"], st["y"]), moved_at=now_mono, stable_at=None)
+            print(f"X8 {d['id']} move right {right:.2f} m, ahead {ahead:.2f} m", flush=True)
+            self.pixhawk.move_by(right, ahead)
+        return None
+
+    def _settle(self, st, now):
+        d = self._deliver
+        if now - d["moved_at"] > 8:
+            self._end_delivery(st, "centring_failed")
+            return
+        # Require actual displacement and consecutive fresh, slow position samples.
+        if (not 0 <= time.time() - st["height_at"] <= 1 or st["speed"] is None
+                or st["speed"] > 0.25 or is_turning(st)
+                or math.dist(d["move_from"], (st["x"], st["y"])) < 0.15):
+            d["stable_at"] = None
+        elif d["stable_at"] is None:
+            d["stable_at"] = st["height_at"]
+        elif st["height_at"] - d["stable_at"] >= 0.4:
+            print(f"X8 {d['id']} settled after {now - d['moved_at']:.1f} s", flush=True)
+            d.update(phase="centre", seen_at=now, after=time.time())
 
     def _end_delivery(self, st, result=None):
         if result:
+            print(
+                f"X8 {self._deliver['id']} {self._deliver['phase']}: {result} "
+                f"({self._reject_summary(self._deliver)})",
+                flush=True,
+            )
             self.radio.queue(self.logic.finish_delivery(self._deliver["id"], result, st["x"], st["y"]))
         self._deliver = None
         if self._return_pending:
@@ -452,17 +660,42 @@ class DroneApp:
             self.state = "Flying"
             self.pixhawk.go_to(st["x"], st["y"], self._active_cfg()["height_m"])
 
+    @staticmethod
+    def _at_drop_height(st):
+        # GLOBAL_POSITION_INT.relative_alt is above home, not terrain clearance.
+        return (st["height"] is not None and 0 <= time.time() - st["height_at"] <= 1
+                and abs(st["height"] - DELIVERY_STAGES[2][0]) <= 0.6)
+
+    def _pick_sidestep(self, st: dict[str, Any]) -> tuple[float, float, tuple[float, float]]:
+        """Pick a body-frame sidestep direction that stays inside the fence (right first when clear)."""
+        heading = math.radians(st["heading"])
+        right = (math.cos(heading), -math.sin(heading))
+        ahead = (math.sin(heading), math.cos(heading))
+        options = (
+            (SIDE_STEP_M, 0.0, right),
+            (-SIDE_STEP_M, 0.0, (-right[0], -right[1])),
+            (0.0, SIDE_STEP_M, ahead),
+            (0.0, -SIDE_STEP_M, (-ahead[0], -ahead[1])),
+        )
+        fence = self.setup["fence"]
+        for margin in (SIDE_STEP_M + 1.0, SIDE_STEP_M):
+            for r, a, vec in options:
+                if is_inside([[st["x"] + vec[0] * margin, st["y"] + vec[1] * margin]], fence):
+                    return r, a, vec
+        return options[0]
+
     def _release(self, st, now):
         d = self._deliver
         dx, dy = st["x"] - d["step_from"][0], st["y"] - d["step_from"][1]
-        moved = dx * math.cos(d["heading"]) - dy * math.sin(d["heading"])
-        if now - d["step_at"] > 3:
+        vx, vy = d.get("step_vec") or (math.cos(d["heading"]), -math.sin(d["heading"]))
+        moved = dx * vx + dy * vy
+        if now - d["step_at"] > 5:
+            print(f"X8 {d['id']} sidestep timed out after 5 s (moved={moved:.2f}m, h={st['height']})", flush=True)
             self._end_delivery(st, "out_of_time")
             return
         if (
             moved < SIDE_STEP_M * 0.8
-            or time.time() - st["range_at"] > 1
-            or abs((st["range_m"] or 0) - 3.5) > 0.6
+            or not self._at_drop_height(st)
             or is_turning(st)
             or self.pixhawk.pilot_has_control()
             or st["mode"] != "GUIDED"
@@ -478,17 +711,22 @@ class DroneApp:
     def _search(self, st, now):
         d = self._deliver
         if d["phase"] == "centre":
-            if d["stage"] and d["retries"] < 2:
-                d.update(stage=d["stage"] - 1, phase="descend", retries=d["retries"] + 1, tries=0)
+            print(
+                f"X8 {d['id']} no usable detection for 5 s at stage {d['stage']} ({self._reject_summary(d)})",
+                flush=True,
+            )
+            # A recovery can climb several stages, but only one re-approach is allowed.
+            if d["reacquired"]:
+                self._end_delivery(st, "target_lost")
+                return
+            if d["stage"]:
+                d.update(stage=d["stage"] - 1, phase="descend", recovering=True, stalled=0, best=math.inf)
                 self.pixhawk.go_to(st["x"], st["y"], DELIVERY_STAGES[d["stage"]][0])
                 return
-            if d["stage"] or "search_at" in d:
-                self._end_delivery(st, "nobody_found")
-                return
-            d.update(phase="search", search_at=now, corner=-1)
+            d.update(phase="search", search_at=now, corner=-1, recovering=d["acquired"])
         corner = int((now - d["search_at"]) / 5)
         if corner >= 4:
-            self._end_delivery(st, "nobody_found")
+            self._end_delivery(st, "target_lost" if d["acquired"] else "nobody_found")
         elif corner != d["corner"]:
             d["corner"] = corner
             dx, dy = ((-5, -5), (-5, 5), (5, 5), (5, -5))[corner]
@@ -521,8 +759,11 @@ class DroneApp:
                     id=tgt["id"],
                     target=tgt,
                     stage=0,
-                    tries=0,
-                    retries=0,
+                    stalled=0,
+                    best=math.inf,
+                    acquired=False,
+                    recovering=False,
+                    reacquired=False,
                     phase="goto",
                     started=now_mono,
                     seen_at=now_mono,
@@ -532,14 +773,18 @@ class DroneApp:
         d = self._deliver
         if not d or self.state != "Delivering":
             return
-        if now_mono - d["started"] > self.mission_cfg["delivery_limit_s"]:
+        if now_mono - d["started"] >= self.mission_cfg["delivery_limit_s"]:
             self._end_delivery(st, "out_of_time")
         elif d["phase"] in ("goto", "descend"):
-            height = st["range_m"] if d["stage"] == 2 and time.time() - st["range_at"] < 1 else st["height"]
+            height = st["height"]
             if d["phase"] == "goto" and math.hypot(st["x"] - d["target"]["x"], st["y"] - d["target"]["y"]) > 3:
+                return
+            if d["stage"] == 2 and not self._at_drop_height(st):
                 return
             if height is not None and abs(height - DELIVERY_STAGES[d["stage"]][0]) <= 0.6:
                 d.update(phase="centre", seen_at=now_mono, after=time.time())
+        elif d["phase"] == "settle":
+            self._settle(st, now_mono)
         elif d["phase"] == "sidestep":
             self._release(st, now_mono)
         elif d["phase"] == "search" or (d["phase"] == "centre" and now_mono - d["seen_at"] > 5):
@@ -575,7 +820,7 @@ class DroneApp:
             else:
                 self._jump(nxt)
         elif active is not None:
-            if active in self.logic.strips:
+            if active == prev or active in self.logic.strips:  # a new list starts where this strip ends
                 self.logic.current_strip = active
             elif self.logic.strips:
                 self._jump(self.logic.next_strip())
@@ -633,10 +878,15 @@ class DroneApp:
         st = self.pixhawk.snapshot()
         if self._last_health is not None and now_mono - self._last_health > 2:
             self.health.update(camera=False, vision=False)
-        if self.pixhawk.pilot_has_control() or not self.pixhawk.hears_pixhawk():
+        if self.pixhawk.pilot_has_control():
             self._deliver = None
             self._return_locked = True
             self.state = "Starting"
+            self._drain_vision(now_mono, video_only=True)
+            return
+        if not self.pixhawk.hears_pixhawk():
+            # Keep video current without acting on detections against a stale pose.
+            self._drain_vision(now_mono, video_only=True)
             return
         if st["armed"] and st["mode"] in ("RTL", "LAND", "SMART_RTL") and self.state != "Landing":
             self.state = "Returning"

@@ -1,0 +1,68 @@
+{
+  "note": "Simulation evaluation truth only. Never feed to drone/ or gcs/ applications.",
+  "seed": null,
+  "staging_integrated": true,
+  "surroundings_integrated": true,
+  "survivors": [
+    {
+      "id": 1,
+      "x": -127.28,
+      "y": 175.797,
+      "yaw_radians": 0.8676
+    },
+    {
+      "id": 2,
+      "x": 167.746,
+      "y": 108.915,
+      "yaw_radians": -2.6305
+    },
+    {
+      "id": 3,
+      "x": 184.189,
+      "y": 34.329,
+      "yaw_radians": 1.2227
+    },
+    {
+      "id": 4,
+      "x": 105.957,
+      "y": 42.771,
+      "yaw_radians": 2.7279
+    },
+    {
+      "id": 5,
+      "x": 153.96,
+      "y": 71.965,
+      "yaw_radians": -0.3377
+    },
+    {
+      "id": 6,
+      "x": 115.31,
+      "y": 80.09,
+      "yaw_radians": 1.9997
+    },
+    {
+      "id": 7,
+      "x": 100.147,
+      "y": 65.609,
+      "yaw_radians": -1.2814
+    },
+    {
+      "id": 8,
+      "x": 93.718,
+      "y": 111.286,
+      "yaw_radians": -2.706
+    },
+    {
+      "id": 9,
+      "x": -156.419,
+      "y": 131.891,
+      "yaw_radians": 2.828
+    },
+    {
+      "id": 10,
+      "x": -195.338,
+      "y": 140.637,
+      "yaw_radians": -0.2559
+    }
+  ]
+}

@@ -190,6 +190,11 @@ class Pad:
             self.strips.due_in(d, now) > self.state.settings["wait_allowance_s"] for d in SCOUTS
         )
 
+    def loading_open(self, now: float) -> bool:
+        """The person given the pad may press "Loaded" until loading ends, even if a scout became due
+        meanwhile: the alarm tells them to leave, and the X8 still launches only when the pad is free."""
+        return bool(self.user) and self.user["why"] == "Loading" and self.safe_to_approach(X8, now)
+
     def _watch_loading(self, now: float) -> None:
         """Warn the person when a drone has to come back. It waits up to 2 minutes for them to leave."""
         coming = self.state["pad"]["blocked"] or any(

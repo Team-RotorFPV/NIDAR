@@ -1,6 +1,6 @@
 """The GCS program: connects the links, the Pixhawks, the screen and the picture model to MissionControl.
 
-    python -m gcs.run        starts it, and starts it again after a crash
+    The desktop app starts this backend and restarts it after a crash.
 
 MissionControl runs only in the event loop. Each Pixhawk has its own thread, because an upload waits for answers.
 The bigger model has its own process.
@@ -41,7 +41,7 @@ from gcs.kml_loader import boundary_to_metres, check_boundary, load_kml
 from gcs.mission_control import BEFORE_START, MissionControl
 from gcs.mission_planner_bridge import MissionPlannerBridge
 from gcs.mission_state import DRONES, LINK_WEAK_S, SCOUTS, X8
-from gcs.planner import footprint, make_plan, setup_data
+from gcs.planner import footprint, make_plan, new_mission, setup_data
 from gcs.radio_schedule import RadioSchedule
 from gcs.survivors import check_image, load_model
 from shared.geo import distance, is_inside, to_metres
@@ -60,7 +60,6 @@ VIDEO_S = 0.5  # one "video arrived" in this time is enough for the ready check
 SEND_S = 3.0  # a Wi-Fi socket that blocks longer is closed, the Pi connects again
 TRIES = 3  # for the upload to each Pixhawk and each Pi
 SETUP_ANSWER_S = 5.0
-CLOCK_OFF_S = 2.0  # largest difference between the laptop clock and GPS time
 REBOOT_S = 5.0  # the Pixhawk counts from its start, so a later start means a reboot
 PREARM_S = 35.0  # ArduPilot repeats the reasons every 30 s while it cannot arm
 PAD_SPREAD_M = 10.0  # drones on one pad cannot be further apart
@@ -215,9 +214,9 @@ def check_pictures(file: str, min_confidence: float, jobs: Any, answers: Any, lo
     model = load(file)
     answers.put(("ready", None, None, None))
     while (job := jobs.get()) is not None:
-        report, path, image_time = job
+        report, path, image_time, target = job
         try:
-            answers.put(("answer", report, check_image(path, model, min_confidence)["person"], image_time))
+            answers.put(("answer", report, check_image(path, model, min_confidence, target=target)["person"], image_time))
         except Exception as problem:  # one bad picture must not stop the others
             answers.put(("failed", report, repr(problem), image_time))
 
@@ -231,12 +230,15 @@ class PictureModel:
         self._context = multiprocessing.get_context("spawn")
         self._process: Any = None
         self._started = 0.0
-        self.waiting: dict[tuple[str, float], str] = {}
+        self.waiting: dict[tuple[str, float], tuple[str, tuple[float, float] | None]] = {}
 
-    def check(self, report: str, path: Path, image_time: float) -> None:
-        self.waiting[report, image_time] = str(path)
+    def check(self, report: str, path: Path, image_time: float, target: tuple[float, float] | None = None) -> None:
+        key = (report, image_time)
+        if key in self.waiting:
+            return
+        self.waiting[key] = (str(path), target)
         if self._process is not None:
-            self._jobs.put((report, str(path), image_time))
+            self._jobs.put((report, str(path), image_time, target))
 
     def answers(self) -> list[tuple[str, Any, Any, Any]]:
         """New answers. Starts the process again if it died, with the pictures it had not answered."""
@@ -252,13 +254,15 @@ class PictureModel:
             if not self._process.is_alive():
                 out.append(("stopped", None, self._process.exitcode, None))
                 if self.waiting:  # it may be the picture it was working on
-                    self.waiting.pop(next(iter(self.waiting)))
+                    (report, image_time), _ = next(iter(self.waiting.items()))
+                    self.waiting.pop((report, image_time))
+                    out.append(("failed", report, f"model worker exited ({self._process.exitcode})", image_time))
                 self._process = None
         elif time.monotonic() - self._started >= MODEL_RESTART_S or not self._started:
             self._started = time.monotonic()
             self._jobs, self._answers = self._context.Queue(), self._context.Queue()
-            for (report, image_time), path in self.waiting.items():
-                self._jobs.put((report, path, image_time))
+            for (report, image_time), (path, target) in self.waiting.items():
+                self._jobs.put((report, path, image_time, target))
             self._process = self._context.Process(
                 target=check_pictures, args=(*self._args, self._jobs, self._answers, self._load), daemon=True
             )
@@ -310,6 +314,7 @@ class Runtime:
         self._busy = False
         self._error = ""
         self._tasks: list[asyncio.Task] = []
+        self._queued_checks: set[tuple[str, float]] = set()
         self.failed: asyncio.Future = asyncio.get_running_loop().create_future()
 
     @property
@@ -366,9 +371,7 @@ class Runtime:
         self.control.recover(self.now())
         self._send(self.control.tick(self.now()))
         if self.model:
-            for report, image in self.state["images"].items():
-                if image["person"] is None and image["paths"]:
-                    self.model.check(report, self.folder / image["paths"][-1], image["time"])
+            self._queue_picture_checks()
 
     async def close(self) -> None:
         for task in self._tasks:
@@ -435,6 +438,8 @@ class Runtime:
 
     def _handle(self, event: str, **fields: Any) -> None:
         self._send(self.control.handle({"type": event, **fields}, self.now()))
+        if event == "person" and self.model:
+            self._queue_picture_checks()
 
     def _send(self, commands: list[dict[str, Any]]) -> None:
         for c in commands:
@@ -569,7 +574,6 @@ class Runtime:
         r = self.state.drone(d)
         items: dict[str, bool | None] = {
             "gps": facts["gps"], "prearm": facts["prearm"],
-            "clock": facts["clock"] is not None and abs(facts["clock"] - self.state["clock_offset"]) < CLOCK_OFF_S,
             "pixhawk_settings": bool(px and px["settings"]),
         }
         if facts["home"] and self.plan:
@@ -588,8 +592,18 @@ class Runtime:
         clocks = [f["clock"] for d, f in self.facts.items() if self._hears_pixhawk(d) and f["clock"] is not None]
         if self.before_start and clocks:
             offset = sorted(clocks)[len(clocks) // 2]
-            if abs(offset - self.state["clock_offset"]) > 0.2:
-                self.state.update({"clock_offset": offset})
+            delta = offset - self.state["clock_offset"]
+            if abs(delta) > 0.2:
+                time_keys = ("armed_at", "battery_at", "checks_at", "video_at", "heard_at", "contact_at", "status_at")
+                drones = {}
+                for d, r in self.state["drones"].items():
+                    shifted = {k: r[k] + delta for k in time_keys if r.get(k) is not None}
+                    if r.get("links"):
+                        shifted["links"] = {name: ts + delta for name, ts in r["links"].items()}
+                    if shifted:
+                        drones[d] = shifted
+                messages = [{**m, "time": m["time"] + delta} for m in self.state["messages"]]
+                self.state.update({"clock_offset": offset, "drones": drones, "messages": messages})
 
     def _tell_verified(self, d: str) -> None:
         px, pi = self.pixhawks.get(d), self.pis.get(d)
@@ -645,7 +659,7 @@ class Runtime:
     # Screen
 
     def snapshot(self) -> dict[str, Any]:
-        now, pad, user = self.now(), self.control.pad, self.control.pad.user
+        now, pad = self.now(), self.control.pad
         boundary = None
         if self.plan:
             boundary = self.plan["boundary"]
@@ -663,9 +677,12 @@ class Runtime:
                 "busy": self._busy, "error": self._error,
             },
             "up": {d: self._up(d, now) for d in DRONES},
-            "safe_to_load": bool(user) and user["why"] == "Loading" and pad.safe_to_load(now),
+            "safe_to_load": pad.loading_open(now),
+            "kits_at_base": self.control.dispatcher.kits_at_base() if self.state["plan"] else None,
             "safe_to_approach": [d for d in DRONES if pad.safe_to_approach(d, now)],
             "can_launch": [d for d in DRONES if not self._busy and not self.control.launch_problems(d, now)],
+            "can_retry": [d for d in DRONES if not self._busy and not self.control.retry_problems(d, now)],
+            "can_retry_all": not self._busy and not self.control.retry_problems(None, now),
         }
 
     def _up(self, d: str, now: float) -> dict[str, bool]:
@@ -686,7 +703,7 @@ class Runtime:
         """A button on the screen. ValueError with the reason if it is not possible."""
         actions = {
             "load_kml": self._load_kml, "plan": self._make_plan, "upload": self._upload, "start": self._start,
-            "late_launch": self._late_launch, "kits_loaded": self._kits_loaded,
+            "late_launch": self._late_launch, "retry": self._retry, "kits_loaded": self._kits_loaded,
             "return_all": self._return_all, "land_all": self._land_all,
         }
         if name not in actions:
@@ -739,7 +756,7 @@ class Runtime:
             raise ValueError(check.reason)
         self._busy = True
         try:
-            plan = json.loads(json.dumps(await asyncio.to_thread(make_plan, boundary, origin, settings, drones)))
+            plan = json.loads(json.dumps(new_mission(await asyncio.to_thread(make_plan, boundary, origin, settings, drones))))
         finally:
             self._busy = False
         if len(plan["strips"]) > MAX_STRIPS:
@@ -789,11 +806,24 @@ class Runtime:
         if d in SCOUTS and self.state.drone(d)["launch"]["state"] != "Waiting":
             raise ValueError(self.state["messages"][-1]["text"])
 
+    def _retry(self, data: dict[str, Any]) -> None:
+        raw = data.get("drone")
+        d = None if raw is None else str(raw)
+        if d is not None and d not in DRONES:
+            raise ValueError("Unknown drone")
+        if self._busy:
+            raise ValueError("Wait until the upload has finished")
+        problems = self.control.retry_problems(d, self.now())
+        if problems:
+            raise ValueError(", ".join(problems))
+        self._handle("retry", drone=d)
+
     def _kits_loaded(self, data: dict[str, Any]) -> None:
-        user = self.control.pad.user
-        if not user or user["why"] != "Loading":
+        if not self.control.pad.loading_open(self.now()):
             raise ValueError("Loading was not allowed yet")
-        self._handle("loaded")
+        added = data.get("added")
+        self.control.dispatcher.check_reload(added)
+        self._handle("loaded", added=added)
 
     def _return_all(self, data: dict[str, Any]) -> None:
         if self.before_start or self.control.stage in ("Emergency", "Done"):
@@ -823,15 +853,26 @@ class Runtime:
             raise ValueError(f"Report {id} is not from drone {drone}")
         self._guard(self._handle, "picture", report=id, path=path, time=image_time)
         if self.model:
-            self.model.check(id, self.folder / path, image_time)
+            self._queue_picture_checks()
+
+    def _queue_picture_checks(self) -> None:
+        for report, path, image_time, target in self.control.survivors.pending_checks():
+            key = (report, image_time)
+            if key not in self._queued_checks:
+                self._queued_checks.add(key)
+                self.model.check(report, self.folder / path, image_time, target=target)
 
     def _take_answers(self) -> None:
         for what, report, answer, image_time in self.model.answers():
             if what == "answer":
+                self._queued_checks.discard((report, image_time))
                 self._handle("picture_result", report=report, person=answer, time=image_time)
+            elif what == "failed":
+                self._queued_checks.discard((report, image_time))
+                self.state.note(self.now(), f"Picture of {report} could not be checked: {answer}")
+                self._handle("picture_failed", report=report, reason=answer, time=image_time)
             else:
-                text = {"ready": "Picture model ready", "stopped": f"Picture model stopped ({answer}), starting again",
-                        "failed": f"Picture of {report} could not be checked: {answer}"}[what]
+                text = {"ready": "Picture model ready", "stopped": f"Picture model stopped ({answer}), starting again"}[what]
                 self.state.note(self.now(), text)
 
 
@@ -850,6 +891,8 @@ def checked_settings(
 
     drone_limits = settings["drone_limits"]
     settings = changed(settings, data.get("settings") or {}, settings["limits"], "")
+    if type(settings["kits_per_load"]) is not int or not 1 <= settings["kits_per_load"] <= settings["kit_stock"]:
+        raise ValueError("Starting kits must be a whole number within the mission stock")
     changes = data.get("drones") or {}
     if set(changes) - set(DRONES):
         raise ValueError("Unknown drone")
@@ -909,15 +952,16 @@ def new_folder() -> Path:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="python -m gcs.run", description="RescueSwarm ground station")
+    parser = argparse.ArgumentParser(prog="python -m gcs.main", description="RescueSwarm ground station")
     parser.add_argument("--folder", type=Path, default=None, help="folder of this run. An existing one is continued")
     parser.add_argument("--lan", action="store_true", help="accept the drones over the network, not only this laptop")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--lora", metavar="PORT", help="USB port of the LoRa board, for example COM5")
-    parser.add_argument("--model", type=Path, help="file of the bigger detection model")
+    parser.add_argument("--model", help="the laptop's picture check: a YOLO .pt file, or an Ollama model such as qwen3.6:35b-a3b")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_DIR)
     args = parser.parse_args(argv)
-    if args.model and not args.model.is_file():
+    # A YOLO file has to be there. An Ollama model name is checked when it loads, with what to do if it is missing
+    if args.model and args.model.lower().endswith(".pt") and not Path(args.model).is_file():
         parser.error(f"model file {args.model} does not exist")
     args.folder = (args.folder or new_folder()).resolve()
     args.folder.mkdir(parents=True, exist_ok=True)

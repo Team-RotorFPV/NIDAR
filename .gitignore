@@ -6,3 +6,9 @@ __pycache__/
 .coverage
 /map_cache/
 node_modules/
+/desktop/.cache/
+/desktop/stage/
+/desktop/release/
+/sim/*.local.json
+/sim/world/flight.sdf
+/sim/world/previews*/

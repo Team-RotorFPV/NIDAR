@@ -1,0 +1,15 @@
+{
+  "note": "Hand-placed edge-case layout. Simulation evaluation truth only. Never feed to drone/ or gcs/ applications.",
+  "survivors": [
+    {"id": 1,  "x": 196.5,  "y": 240.5, "yaw_radians": 2.356,  "case": "NE corner, farthest from pad, 3.5 m from two fences"},
+    {"id": 2,  "x": -196.5, "y": -2.0,  "yaw_radians": -0.785, "case": "SW corner, 4 m from south fence"},
+    {"id": 3,  "x": 0.0,    "y": 120.0, "yaw_radians": 1.571,  "case": "on the seam between the two scouts' sectors"},
+    {"id": 4,  "x": -60.0,  "y": 90.0,  "yaw_radians": 0.0,    "case": "close pair, 6 m apart (merge distance is 5 m)"},
+    {"id": 5,  "x": -54.0,  "y": 90.0,  "yaw_radians": 3.142,  "case": "close pair, 6 m apart (merge distance is 5 m)"},
+    {"id": 6,  "x": 2.0,    "y": 17.5,  "yaw_radians": -1.571, "case": "beside the pad and the X8 waiting point"},
+    {"id": 7,  "x": 138.0,  "y": 103.5, "yaw_radians": 0.5,    "case": "beside the east shed"},
+    {"id": 8,  "x": -153.0, "y": 103.0, "yaw_radians": -2.4,   "case": "between two bushes"},
+    {"id": 9,  "x": -127.3, "y": 238.5, "yaw_radians": 1.2,    "case": "on a strip boundary at the turn, near north fence"},
+    {"id": 10, "x": 174.5,  "y": 23.5,  "yaw_radians": -0.3,   "case": "beside a tree, partly hidden"}
+  ]
+}

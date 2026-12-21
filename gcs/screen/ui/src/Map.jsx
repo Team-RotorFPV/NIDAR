@@ -77,10 +77,18 @@ export default function Map({ snap }) {
     fitted.current = key;
     const bounds = L.latLngBounds(ring);
     map.current.fitBounds(bounds, { padding: [44, 44] });
+    const urls = [];
     for (let z = about.min_zoom; z <= about.max_zoom; z += 1) {
       const [a, b] = [bounds.getNorthWest(), bounds.getSouthEast()].map((p) => map.current.project(p, z).divideBy(256).floor());
-      for (let x = a.x; x <= b.x; x += 1) for (let y = a.y; y <= b.y; y += 1) fetch(`/tiles/${z}/${x}/${y}`);
+      for (let x = a.x; x <= b.x; x += 1) for (let y = a.y; y <= b.y; y += 1) urls.push(`/tiles/${z}/${x}/${y}`);
     }
+    // One at a time: ~150 at once filled the browser's 6 connections to the GCS and the state requests timed out
+    (async () => {
+      for (const url of urls) {
+        if (fitted.current !== key) return; // another boundary, or the map was closed
+        await fetch(url).catch(() => {});
+      }
+    })();
   }, [about, ring]);
 
   useEffect(() => {
@@ -121,9 +129,9 @@ export default function Map({ snap }) {
       const look = survivorLook(s);
       const icon = L.divIcon({
         className: `survivor-mark ${look}`, iconSize: [26, 26], iconAnchor: [13, 13],
-        html: `<span>${look === 'done' ? '✓' : look === 'unsure' ? '?' : '!'}</span>`,
+        html: `<span>${Number(s.node)}</span>`,
       });
-      add(L.marker(gps([s.x, s.y]), { icon }), `${s.id}: ${survivorText(s, snap.started_at)}`);
+      add(L.marker(gps([s.x, s.y]), { icon }), `Node ${s.node}: ${survivorText(s, snap.started_at)}`);
     });
     Object.entries(snap.drones).forEach(([d, r]) => {
       if (r.x != null) add(L.marker(gps([r.x, r.y]), { icon: droneIcon(d, plan.drones[d].role), zIndexOffset: 1000 }), plan.drones[d].name);

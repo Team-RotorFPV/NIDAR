@@ -1,0 +1,538 @@
+{
+  "schema_version": 2,
+  "asset_root_rel": "surroundings_assets",
+  "num_trees": 339,
+  "num_mid_trees": 114,
+  "num_horizon_trees": 225,
+  "num_hedgerow_runs": 34,
+  "num_field_parcels": 20,
+  "num_verge_patches": 40,
+  "total_tris": 211438,
+  "layers": [
+    {
+      "name": "field_furrows",
+      "mesh": "surroundings_assets/meshes/field_furrows.obj",
+      "material": {
+        "albedo_map": "surroundings_assets/textures/field_furrows_albedo.png",
+        "normal_map": "surroundings_assets/textures/field_furrows_normal.png",
+        "roughness": 0.94,
+        "metalness": 0.0
+      },
+      "cast_shadows": false,
+      "stats": {
+        "verts": 1287,
+        "tris": 2420,
+        "min": [
+          -915.4846,
+          -778.9177,
+          0.0824
+        ],
+        "max": [
+          771.7653,
+          951.2145,
+          49.6535
+        ]
+      }
+    },
+    {
+      "name": "field_withered",
+      "mesh": "surroundings_assets/meshes/field_withered.obj",
+      "material": {
+        "albedo_map": "surroundings_assets/textures/field_withered_albedo.png",
+        "roughness": 0.93,
+        "metalness": 0.0
+      },
+      "cast_shadows": false,
+      "stats": {
+        "verts": 945,
+        "tris": 1780,
+        "min": [
+          -881.6181,
+          -491.5427,
+          0.0812
+        ],
+        "max": [
+          935.9809,
+          680.4279,
+          20.0693
+        ]
+      }
+    },
+    {
+      "name": "field_sparse",
+      "mesh": "surroundings_assets/meshes/field_sparse.obj",
+      "material": {
+        "albedo_map": "surroundings_assets/textures/field_sparse_albedo.png",
+        "roughness": 0.93,
+        "metalness": 0.0
+      },
+      "cast_shadows": false,
+      "stats": {
+        "verts": 784,
+        "tris": 1480,
+        "min": [
+          -938.818,
+          -776.9652,
+          0.0824
+        ],
+        "max": [
+          593.5631,
+          888.3259,
+          41.2976
+        ]
+      }
+    },
+    {
+      "name": "field_leafy",
+      "mesh": "surroundings_assets/meshes/field_leafy.obj",
+      "material": {
+        "albedo_map": "surroundings_assets/textures/field_leafy_albedo.png",
+        "roughness": 0.9,
+        "metalness": 0.0
+      },
+      "cast_shadows": false,
+      "stats": {
+        "verts": 583,
+        "tris": 1100,
+        "min": [
+          -580.0952,
+          -408.9328,
+          0.0824
+        ],
+        "max": [
+          928.7273,
+          565.4545,
+          32.499
+        ]
+      }
+    },
+    {
+      "name": "field_soil",
+      "mesh": "surroundings_assets/meshes/field_soil.obj",
+      "material": {
+        "albedo_map": "surroundings_assets/textures/field_soil_albedo.png",
+        "roughness": 0.96,
+        "metalness": 0.0
+      },
+      "cast_shadows": false,
+      "stats": {
+        "verts": 201,
+        "tris": 380,
+        "min": [
+          -143.9458,
+          547.6745,
+          0.0824
+        ],
+        "max": [
+          294.9562,
+          937.2318,
+          24.8737
+        ]
+      }
+    },
+    {
+      "name": "verge_dry",
+      "mesh": "surroundings_assets/meshes/verge_dry.obj",
+      "material": {
+        "albedo_map": "surroundings_assets/textures/verge_dry_feathered.png",
+        "roughness": 0.95,
+        "metalness": 0.0,
+        "alpha_cutout": true
+      },
+      "cast_shadows": false,
+      "stats": {
+        "verts": 750,
+        "tris": 960,
+        "min": [
+          -257.8189,
+          -68.4335,
+          0.125
+        ],
+        "max": [
+          291.401,
+          303.0231,
+          7.7735
+        ]
+      }
+    },
+    {
+      "name": "verge_soil",
+      "mesh": "surroundings_assets/meshes/verge_soil.obj",
+      "material": {
+        "albedo_map": "surroundings_assets/textures/verge_soil_feathered.png",
+        "roughness": 0.96,
+        "metalness": 0.0,
+        "alpha_cutout": true
+      },
+      "cast_shadows": false,
+      "stats": {
+        "verts": 250,
+        "tris": 320,
+        "min": [
+          -295.2959,
+          -65.712,
+          0.14
+        ],
+        "max": [
+          246.1131,
+          304.5566,
+          4.3635
+        ]
+      }
+    },
+    {
+      "name": "dirt_track",
+      "mesh": "surroundings_assets/meshes/dirt_track.obj",
+      "material": {
+        "albedo_map": "surroundings_assets/textures/dirt_track_albedo.png",
+        "roughness": 0.92,
+        "metalness": 0.0
+      },
+      "cast_shadows": false,
+      "stats": {
+        "verts": 162,
+        "tris": 156,
+        "min": [
+          -520.3694,
+          -420.0709,
+          0.51
+        ],
+        "max": [
+          560.0786,
+          342.7755,
+          8.4521
+        ]
+      }
+    },
+    {
+      "name": "bark_oak",
+      "mesh": "surroundings_assets/meshes/bark_oak.obj",
+      "material": {
+        "albedo_map": "surroundings_assets/textures/bark_oak_albedo.png",
+        "normal_map": "surroundings_assets/textures/bark_oak_normal.png",
+        "roughness": 0.94,
+        "metalness": 0.0
+      },
+      "cast_shadows": true,
+      "stats": {
+        "verts": 10084,
+        "tris": 15296,
+        "min": [
+          -503.8432,
+          -362.5562,
+          -0.6158
+        ],
+        "max": [
+          417.5923,
+          496.5683,
+          19.5438
+        ]
+      }
+    },
+    {
+      "name": "bark_grey",
+      "mesh": "surroundings_assets/meshes/bark_grey.obj",
+      "material": {
+        "albedo_map": "surroundings_assets/textures/bark_grey_albedo.png",
+        "roughness": 0.94,
+        "metalness": 0.0
+      },
+      "cast_shadows": true,
+      "stats": {
+        "verts": 28260,
+        "tris": 41288,
+        "min": [
+          -602.4514,
+          -478.1032,
+          -0.6175
+        ],
+        "max": [
+          595.2445,
+          917.2975,
+          26.9125
+        ]
+      }
+    },
+    {
+      "name": "leaf_broad",
+      "mesh": "surroundings_assets/meshes/leaf_broad.obj",
+      "material": {
+        "albedo_map": "surroundings_assets/textures/leaf_broad_cutout.png",
+        "roughness": 0.86,
+        "metalness": 0.0,
+        "double_sided": true,
+        "alpha_cutout": true
+      },
+      "cast_shadows": true,
+      "stats": {
+        "verts": 11632,
+        "tris": 5816,
+        "min": [
+          -606.64,
+          -367.6711,
+          -0.8139
+        ],
+        "max": [
+          567.6803,
+          470.2224,
+          19.9756
+        ]
+      }
+    },
+    {
+      "name": "leaf_olive",
+      "mesh": "surroundings_assets/meshes/leaf_olive.obj",
+      "material": {
+        "albedo_map": "surroundings_assets/textures/leaf_olive_cutout.png",
+        "roughness": 0.86,
+        "metalness": 0.0,
+        "double_sided": true,
+        "alpha_cutout": true
+      },
+      "cast_shadows": true,
+      "stats": {
+        "verts": 15344,
+        "tris": 7672,
+        "min": [
+          -482.4733,
+          -416.7912,
+          -0.8144
+        ],
+        "max": [
+          484.4555,
+          574.5868,
+          24.1336
+        ]
+      }
+    },
+    {
+      "name": "bark_far",
+      "mesh": "surroundings_assets/meshes/bark_far.obj",
+      "material": {
+        "albedo_map": "surroundings_assets/textures/bark_grey_albedo.png",
+        "roughness": 0.94,
+        "metalness": 0.0
+      },
+      "cast_shadows": false,
+      "stats": {
+        "verts": 45692,
+        "tris": 69076,
+        "min": [
+          -836.528,
+          -710.0522,
+          -0.6136
+        ],
+        "max": [
+          831.0548,
+          853.2146,
+          63.0652
+        ]
+      }
+    },
+    {
+      "name": "leaf_far",
+      "mesh": "surroundings_assets/meshes/leaf_far.obj",
+      "material": {
+        "albedo_map": "surroundings_assets/textures/leaf_broad_cutout.png",
+        "roughness": 0.88,
+        "metalness": 0.0,
+        "double_sided": true,
+        "alpha_cutout": true
+      },
+      "cast_shadows": false,
+      "stats": {
+        "verts": 64328,
+        "tris": 32164,
+        "min": [
+          -845.0294,
+          -721.2276,
+          -0.7803
+        ],
+        "max": [
+          836.9879,
+          864.1041,
+          70.6348
+        ]
+      }
+    },
+    {
+      "name": "shrub",
+      "mesh": "surroundings_assets/meshes/shrub.obj",
+      "material": {
+        "albedo_map": "surroundings_assets/textures/shrub_cutout.png",
+        "roughness": 0.88,
+        "metalness": 0.0,
+        "double_sided": true,
+        "alpha_cutout": true
+      },
+      "cast_shadows": true,
+      "stats": {
+        "verts": 55632,
+        "tris": 27816,
+        "min": [
+          -563.5941,
+          -480.0561,
+          -2.4513
+        ],
+        "max": [
+          598.4828,
+          921.0446,
+          29.6715
+        ]
+      }
+    },
+    {
+      "name": "barn_wood",
+      "mesh": "surroundings_assets/meshes/barn_wood.obj",
+      "material": {
+        "albedo_map": "surroundings_assets/textures/barn_wood_albedo.png",
+        "normal_map": "surroundings_assets/textures/barn_wood_normal.png",
+        "roughness": 0.88,
+        "metalness": 0.0
+      },
+      "cast_shadows": true,
+      "stats": {
+        "verts": 264,
+        "tris": 128,
+        "min": [
+          -292.5246,
+          -77.8245,
+          -2.41
+        ],
+        "max": [
+          303.163,
+          428.5067,
+          13.1331
+        ]
+      }
+    },
+    {
+      "name": "plaster_wall",
+      "mesh": "surroundings_assets/meshes/plaster_wall.obj",
+      "material": {
+        "albedo_map": "surroundings_assets/textures/plaster_wall_albedo.png",
+        "roughness": 0.92,
+        "metalness": 0.0
+      },
+      "cast_shadows": true,
+      "stats": {
+        "verts": 30,
+        "tris": 14,
+        "min": [
+          308.5593,
+          299.0368,
+          -1.633
+        ],
+        "max": [
+          321.4407,
+          308.9632,
+          6.667
+        ]
+      }
+    },
+    {
+      "name": "roof_rust",
+      "mesh": "surroundings_assets/meshes/roof_rust.obj",
+      "material": {
+        "albedo_map": "surroundings_assets/textures/barn_roof_rust_albedo.png",
+        "normal_map": "surroundings_assets/textures/barn_roof_rust_normal.png",
+        "roughness": 0.62,
+        "metalness": 0.45,
+        "double_sided": true
+      },
+      "cast_shadows": true,
+      "stats": {
+        "verts": 72,
+        "tris": 36,
+        "min": [
+          -293.1529,
+          -78.3761,
+          2.49
+        ],
+        "max": [
+          303.8689,
+          429.1487,
+          13.1931
+        ]
+      }
+    },
+    {
+      "name": "roof_galv",
+      "mesh": "surroundings_assets/meshes/roof_galv.obj",
+      "material": {
+        "albedo_map": "surroundings_assets/textures/barn_roof_galv_albedo.png",
+        "roughness": 0.48,
+        "metalness": 0.65,
+        "double_sided": true
+      },
+      "cast_shadows": true,
+      "stats": {
+        "verts": 264,
+        "tris": 444,
+        "min": [
+          -300.55,
+          280.204,
+          -2.21
+        ],
+        "max": [
+          322.1084,
+          425.0189,
+          11.6676
+        ]
+      }
+    },
+    {
+      "name": "poles_wood",
+      "mesh": "surroundings_assets/meshes/poles_wood.obj",
+      "material": {
+        "albedo_map": "surroundings_assets/textures/bark_grey_albedo.png",
+        "roughness": 0.92,
+        "metalness": 0.0
+      },
+      "cast_shadows": true,
+      "stats": {
+        "verts": 572,
+        "tris": 572,
+        "min": [
+          -35.275,
+          -258.17,
+          -0.91
+        ],
+        "max": [
+          249.275,
+          264.17,
+          16.8763
+        ]
+      }
+    },
+    {
+      "name": "wires",
+      "mesh": "surroundings_assets/meshes/wires.obj",
+      "material": {
+        "diffuse": [
+          0.16,
+          0.16,
+          0.17,
+          1.0
+        ],
+        "roughness": 0.65,
+        "metalness": 0.35
+      },
+      "cast_shadows": false,
+      "stats": {
+        "verts": 1779,
+        "tris": 2520,
+        "min": [
+          -35.095,
+          -258.039,
+          8.078
+        ],
+        "max": [
+          249.095,
+          264.039,
+          16.5463
+        ]
+      }
+    }
+  ]
+}

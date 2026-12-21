@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import json
 import time
 from pathlib import Path
@@ -22,8 +23,9 @@ from drone.radio import DroneRadio, verify_setup_checksum
 from drone.scout import ScoutLogic, is_turning
 from drone.wifi_sender import MediaQueue
 from gcs.kml_loader import boundary_to_metres, load_kml
-from gcs.planner import make_plan, setup_data
+from gcs.planner import make_plan, new_mission, setup_data
 from shared.links import Links
+from shared.messages import unpack
 from shared.settings import load_mission_bundle
 
 ORIGIN = [-35.363261, 149.165230]
@@ -401,6 +403,17 @@ def test_landing_offset_gate_and_x8_delivery_loop(tmp_path: Path, monkeypatch) -
     app._drain_vision(11.5)
     assert any(c[0] == "move_by" for c in conn.mav.calls)
 
+    # A fresh frame during the move must not advance the descent.
+    px.status.update(lon=ORIGIN[1] + 0.000026, speed=1.1, height_at=clock)
+    app._update_carrier(px.snapshot(), 11.8)
+    app._step_centre([{"px": 640, "py": 360}], 11.8)
+    assert app._deliver["phase"] == "settle"
+    px.status.update(speed=0.05, height_at=clock)
+    app._update_carrier(px.snapshot(), 11.9)
+    clock += 0.5
+    px.status.update(height_at=clock)
+    app._update_carrier(px.snapshot(), 12.0)
+    assert app._deliver["phase"] == "centre"
     # Centred detections step 20 -> descend to 10 -> descend to 3.5 -> sidestep -> drop
     px.status["height"] = 20.0
     clock += 0.4
@@ -429,7 +442,13 @@ def test_landing_offset_gate_and_x8_delivery_loop(tmp_path: Path, monkeypatch) -
     assert app._deliver["phase"] == "descend" and app._deliver["stage"] == 2
 
     # Reach 3.5 m -> sidestep (must NOT drop until side step completes)
-    px.status.update(height=3.5, range_m=3.5, range_at=time.time())
+    from types import SimpleNamespace
+
+    position = SimpleNamespace(get_type=lambda: "GLOBAL_POSITION_INT", relative_alt=3500, vx=0, vy=0,
+                               lat=int(ORIGIN[0] * 1e7), lon=int(ORIGIN[1] * 1e7), hdg=0)
+    px.status["heartbeat_at"] = time.time()
+    px._ingest(position, time.time())
+    assert px.status["height"] == 3.5
     app.step(14.0, 0.0)
     clock += 0.4
     app._vision_results.put(
@@ -439,8 +458,15 @@ def test_landing_offset_gate_and_x8_delivery_loop(tmp_path: Path, monkeypatch) -
     assert app._deliver["phase"] == "sidestep" and app.state == "Delivering"
     assert not any(m["type"] == "delivery" for m in app.radio.links.waiting().values())
 
-    # Move sideways -> drop fires
-    px.status["lon"] = ORIGIN[1] + 1e-5
+    # After the sidestep, stale or out-of-band relative altitude must still inhibit release.
+    px.status["lon"] += 1e-5
+    px.status["height_at"] = time.time() - 2
+    app.step(14.5, 0.0)
+    assert app._deliver["phase"] == "sidestep"
+    px.status.update(height=4.2, height_at=time.time())
+    app.step(14.8, 0.0)
+    assert app._deliver["phase"] == "sidestep"
+    px.status.update(height=3.5, height_at=time.time())
     app.step(15.0, 0.0)
     assert app.state == "Flying"
     assert any(
@@ -641,7 +667,8 @@ def test_real_gcs_and_three_companions_return_in_sequence(tmp_path):
                     px=640,
                     py=360,
                 )
-                now += 3.1
+                send("picture", report="1-01", path="1-01.jpg", time=now)
+                send("picture_result", report="1-01", person=True, time=now)
                 update(d)
             assert fleet[d][0].state == "TakingOff", orders
             update(
@@ -665,6 +692,187 @@ def test_real_gcs_and_three_companions_return_in_sequence(tmp_path):
         gcs.log.close()
 
 
+def test_new_list_does_not_cut_the_strip_being_flown(tmp_path, setup_bundle):
+    """SOFTWARE.md: a new list is flown from the end of the current strip. A helping scout got one
+    strip at a time and dropped each one at 10 %, so its own last strip was never covered."""
+    app, px, _ = ready_app(tmp_path, setup_bundle)
+    wp = setup_bundle["strip_wp_index"]["1"]
+    own, other = (int(n) for n in list(wp)[:2])
+    px.status.update(armed=True, mode="AUTO", height=30)
+    app.state = "Searching"
+    app.logic.set_strip_list([own], 1)
+    app._update_scout_strip(dict(mission_seq=wp[str(own)]))
+    assert app.logic.current_strip == own
+    app.handle_message(dict(type="strip_list", plan_number=2, strips=[other]))  # the GCS adds work
+    app._update_scout_strip(dict(mission_seq=wp[str(own)]))
+    assert app.logic.current_strip == own and app._jump_pending is None  # still flying its own strip
+    app._update_scout_strip(dict(mission_seq=wp[str(own)] + 2))  # the end of that strip
+    results = [m for m in app.radio.links.waiting().values() if m["type"] == "strip_result"]
+    assert [m["strip"] for m in results] == [own]
+    assert app._jump_pending == other
+
+
+def test_status_far_from_the_plan_still_goes_out(tmp_path, setup_bundle):
+    """A Pi with a plan from another place (6400 km away) went silent: its position did not fit in a status."""
+    app, px, _ = ready_app(tmp_path, setup_bundle)
+    from shared.geo import to_gps
+
+    px.status["lat"], px.status["lon"] = 12.9693861, 79.16415  # Vellore, with a plan made around ORIGIN
+    status = unpack(app.radio.send_status("wifi"))
+    assert (status["x"], status["y"]) == (None, None)
+    assert status["error"] == "far from the plan"
+    px.status["lat"], px.status["lon"] = to_gps(120.0, -40.0, ORIGIN)
+    status = unpack(app.radio.send_status("wifi"))
+    assert (round(status["x"]), round(status["y"]), status["error"]) == (120, -40, None)
+
+
+def test_wifi_keeps_sending_after_a_status_fails(tmp_path, setup_bundle):
+    """One status that cannot be built stopped Wi-Fi status for good, while the connection stayed open."""
+    app, _, _ = ready_app(tmp_path, setup_bundle)
+    sent, builds = [], iter([ValueError("does not fit"), b"one", b"two", b"three"])
+
+    def build(link, now=None):
+        item = next(builds, b"more")
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    class Socket:
+        async def send(self, data):
+            sent.append(data)
+
+    app.radio.send_status = build
+
+    async def run():
+        loop = asyncio.create_task(app.radio._wifi_send_loop(Socket()))
+        await asyncio.sleep(1.2)
+        loop.cancel()
+        return loop
+
+    task = asyncio.run(run())
+    assert task.cancelled()  # still running when stopped, not dead from the error
+    assert sent[:2] == [b"one", b"two"]
+
+
+def silent_pixhawk_then_back(app, px):
+    """The Pixhawk says nothing for longer than HEARTBEAT_OLD_S, then talks again."""
+    now = time.time()
+    app.radio.links.both_ways["wifi"] = now  # the GCS is heard, so the lost-link return stays out of it
+    px.status["heartbeat_at"] = now - 10
+    app.step(now, now)
+    px.status["heartbeat_at"] = now
+    app.step(now, now)
+
+
+def test_silent_pixhawk_drains_video_without_acting_on_vision(tmp_path, setup_bundle):
+    import queue
+
+    app, px, _ = ready_app(tmp_path, setup_bundle, "3")
+    app._step_centre = lambda *_: pytest.fail("acted on stale pose")
+    now = time.time()
+    px.status.update(armed=True, mode="GUIDED", height=20, heartbeat_at=now - 10)
+    app.state = "Delivering"
+    app._deliver = {"phase": "centre", "after": now - 1}
+    app._vision_results = queue.SimpleQueue()
+    app._vision_results.put({"type": "video", "time": now, "jpeg": b"frame"})
+    app._vision_results.put({"type": "people", "time": now, "detections": [{"px": 640, "py": 360}]})
+    app.step(time.monotonic(), now)
+    assert app._vision_results.empty() and app._last_photo["time"] == now
+    assert app._deliver["phase"] == "centre"
+
+
+def test_short_pixhawk_silence_keeps_waiting_to_land(tmp_path, setup_bundle):
+    app, px, _ = ready_app(tmp_path, setup_bundle)
+    px.status.update(armed=True, mode="GUIDED", height=30)
+    app.state = "WaitingToLand"
+    silent_pixhawk_then_back(app, px)
+    assert app.state == "WaitingToLand"
+    command(app, "land")
+    assert app.state == "Landing"
+
+
+def test_short_pixhawk_silence_does_not_lock_the_x8(tmp_path, setup_bundle):
+    app, px, _ = ready_app(tmp_path, setup_bundle, "3")
+    px.status.update(armed=True, mode="GUIDED", height=20)
+    app.state = "Flying"
+    silent_pixhawk_then_back(app, px)
+    assert app.state == "Flying"
+    app.handle_message(dict(type="targets", session=1, number=4, list_number=1, targets=[dict(id="1-01", x=0, y=0)]))
+    assert app.logic.current_target()["id"] == "1-01"
+    assert not [m for m in app.radio.links.waiting().values() if m["type"] == "refused"]
+
+
+def test_x8_progress_allows_more_than_five_moves_then_stall_requeues(tmp_path, setup_bundle):
+    app, px, calls = ready_app(tmp_path, setup_bundle, "3")
+    px.status.update(armed=True, mode="GUIDED", height=20)
+    app.state = "Flying"
+    app.logic.set_targets([dict(id="1-01", x=0, y=0)], 1)
+    app.step(3, 2)
+    app.step(4, 3)
+    for i, x in enumerate([1200, 1150, 1100, 1050, 1000, 950, 900, 900, 900, 900, 900]):
+        now = 5 + i * 2
+        app._step_centre([{"px": x, "py": 360}], now)
+        assert app._deliver["phase"] == "settle"
+        px.status.update(lon=px.status["lon"] + 1e-5, height_at=time.time() - 0.6, speed=0.1)
+        app._update_carrier(px.snapshot(), now + 1)
+        app._update_carrier(px.snapshot(), now + 1.5)
+        assert app._deliver["phase"] == "settle"  # repeated sample
+        px.status["height_at"] = time.time()
+        app._update_carrier(px.snapshot(), now + 1.6)
+    assert len([c for c in calls if c[0] == "move_by"]) == 11
+    app._step_centre([{"px": 900, "py": 360}], 28)
+    assert any(m.get("result") == "centring_failed" for m in app.radio.links.waiting().values())
+    assert app.logic.release.kits == 5
+
+
+def test_x8_loses_target_climbs_and_searches_again(tmp_path, setup_bundle):
+    app, px, _ = ready_app(tmp_path, setup_bundle, "3")
+    px.status.update(armed=True, mode="GUIDED", height=20)
+    app.state = "Flying"
+    app.logic.set_targets([dict(id="1-01", x=0, y=0)], 1)
+    app.step(3, 2)
+    app.step(4, 3)
+    app.step(10, 4)
+    assert app._deliver["phase"] == "search"
+    app._step_centre([{"px": 640, "py": 360}], 11)
+    px.status.update(height=10)
+    app.step(16, 5)
+    app.step(22, 6)
+    assert app._deliver["stage"] == 0
+    px.status.update(height=20)
+    app.step(28, 7)
+    app.step(34, 8)
+    assert app._deliver["phase"] == "search"
+    app.step(55, 9)
+    assert any(m.get("result") == "target_lost" for m in app.radio.links.waiting().values())
+
+
+def test_x8_climbs_one_stage_at_a_time_after_losing_target_low(tmp_path, setup_bundle):
+    app, px, calls = ready_app(tmp_path, setup_bundle, "3")
+    px.status.update(armed=True, mode="GUIDED", height=20)
+    app.state = "Flying"
+    app.logic.set_targets([dict(id="1-01", x=0, y=0)], 1)
+    app.step(3, 2)
+    app.step(4, 3)
+    centred = [{"px": 640, "py": 360}]
+    app._step_centre(centred, 5)
+    px.status.update(height=10)
+    app.step(11, 4)
+    app._step_centre(centred, 12)
+    px.status.update(height=3.5, height_at=time.time())
+    app.step(18, 5)
+    app.step(24, 6)
+    assert app._deliver["stage"] == 1 and calls[-1][0] == "go_to"
+    px.status.update(height=10)
+    app.step(29, 7)
+    app.step(35, 8)
+    assert app._deliver["stage"] == 0 and calls[-1][0] == "go_to"
+    px.status.update(height=20)
+    app.step(41, 9)
+    app.step(47, 10)
+    assert app._deliver["phase"] == "search" and app.logic.release.kits == 5
+
+
 def test_x8_reacquires_then_searches_and_defers_wait(tmp_path, setup_bundle):
     app, px, calls = ready_app(tmp_path, setup_bundle, "3")
     px.status.update(armed=True, mode="GUIDED", height=20)
@@ -678,4 +886,467 @@ def test_x8_reacquires_then_searches_and_defers_wait(tmp_path, setup_bundle):
     app.step(31, 5)
     assert app.state == "WaitingToLand" and app._deliver is None
     assert calls[-1][0] == "go_to"
+    assert any(m.get("result") == "nobody_found" for m in app.radio.links.waiting().values())
     assert app.logic.release.kits == 5
+
+
+def test_detector_passes_imgsz_and_keeps_original_pixels():
+    from types import SimpleNamespace
+
+    from drone.detector import find_people
+
+    class FakeArr:
+        def __init__(self, data):
+            self._data = data
+
+        def tolist(self):
+            return self._data
+
+    class FakeBoxes:
+        def __init__(self, xyxy, conf, cls):
+            self.xyxy = FakeArr(xyxy)
+            self.conf = FakeArr(conf)
+            self.cls = FakeArr(cls)
+
+        def __len__(self):
+            return len(self.conf.tolist())
+
+    seen_calls = []
+
+    class FakeModel:
+        def predict(self, image, **kwargs):
+            seen_calls.append(kwargs)
+            return [SimpleNamespace(boxes=FakeBoxes(
+                [[10, 20, 50, 80], [200, 200, 300, 300]],
+                [0.8, 0.99],
+                [0, 3],
+            ))]
+
+    dets = find_people(np.zeros((720, 1280, 3), np.uint8), FakeModel(), min_confidence=0.25, imgsz=256)
+    assert seen_calls == [{"classes": [0], "conf": 0.25, "verbose": False, "imgsz": 256}]
+    assert [(d["px"], d["py"]) for d in dets] == [(30.0, 50.0)]
+
+
+def test_run_vision_emits_people_before_video_with_imgsz_and_frame_size():
+    import queue
+    import threading
+
+    from drone import vision
+
+    events = queue.Queue()
+    jobs = queue.Queue()
+    jobs.put({"job": "centre", "height_m": 20.0})
+    order = []
+
+    class FakeCam:
+        ok = True
+
+        def __init__(self, source=0, width=1280, height=720):
+            self._frame = (time.time(), np.zeros((720, 1280, 3), np.uint8))
+
+        def start(self):
+            pass
+
+        def newest_image(self):
+            return self._frame
+
+        def close(self):
+            pass
+
+    class FakeModel:
+        names = {0: "person"}
+
+        def predict(self, image, **kwargs):
+            order.append(("predict", kwargs.get("imgsz"), image.shape[:2]))
+            return []
+
+    def fake_encode(frame, quality=75):
+        order.append(("encode", quality))
+        return b"jpg"
+
+    orig_cam, orig_encode = vision.Camera, vision.encode_jpeg
+    vision.Camera, vision.encode_jpeg = FakeCam, fake_encode
+    try:
+        t = threading.Thread(
+            target=vision.run_vision,
+            args=({"width": 1280, "height": 720}, "m.pt", 0.25, jobs, events, 0, lambda _: FakeModel()),
+            daemon=True,
+        )
+        t.start()
+        deadline = time.monotonic() + 2.0
+        people_ev = video_ev = None
+        while time.monotonic() < deadline and (people_ev is None or video_ev is None):
+            try:
+                ev = events.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if ev["type"] == "people":
+                people_ev = ev
+            elif ev["type"] == "video":
+                video_ev = ev
+        jobs.put(None)
+        t.join(timeout=2.0)
+    finally:
+        vision.Camera, vision.encode_jpeg = orig_cam, orig_encode
+
+    assert people_ev is not None and video_ev is not None
+    assert people_ev["imgsz"] == 256 and people_ev["frame_size"] == (1280, 720)
+    assert isinstance(people_ev["infer_s"], float) and people_ev["infer_s"] >= 0.0
+    assert order[0] == ("predict", 256, (720, 1280))
+    assert order[1][0] == "encode"
+
+
+def test_x8_enforces_strict_500ms_freshness_with_diagnostics(tmp_path, setup_bundle, monkeypatch, capsys):
+    import queue
+
+    app, px, calls = ready_app(tmp_path, setup_bundle, "3")
+    app._vision_results = queue.SimpleQueue()
+    now = 1000.0
+    monkeypatch.setattr(time, "time", lambda: now)
+    px.status.update(heartbeat_at=now, armed=True, mode="GUIDED", height=20.0, height_at=now, speed=0.05)
+    app.state = "Flying"
+    app.logic.set_targets([dict(id="1-01", x=0.0, y=0.0)], 1)
+    app.step(10.0, now)
+    app.step(11.0, now)
+    calls.clear()
+    assert app._deliver["phase"] == "centre" and app._deliver["stage"] == 0
+    assert app._active_vision_job()["imgsz"] == 256
+
+    # Stale frame (>0.50s) is always rejected even if stationary.
+    frame_t = now + 0.1
+    now += 0.7  # age = 0.60 s
+    app._vision_results.put({
+        "type": "people", "time": frame_t, "infer_s": 0.55, "imgsz": 256, "frame_size": (1280, 720),
+        "detections": [{"px": 800.0, "py": 360.0, "confidence": 0.9}],
+    })
+    app._drain_vision(11.7)
+    assert app._deliver["phase"] == "centre" and not calls
+    assert app._deliver["reject_counts"]["stale frame"] == 1
+    out = capsys.readouterr().out
+    assert "stale frame" in out and "age=0.60s > 0.50s" in out and "infer=0.55s" in out and "imgsz=256" in out
+
+    # Fresh frame (<=0.50s) at 256 is accepted.
+    frame_t = now + 0.05
+    now += 0.35  # age = 0.30 s
+    app._vision_results.put({
+        "type": "people", "time": frame_t, "infer_s": 0.27, "imgsz": 256, "frame_size": (1280, 720),
+        "detections": [{"px": 800.0, "py": 360.0, "confidence": 0.9}],
+    })
+    app._drain_vision(12.05)
+    assert app._deliver["phase"] == "settle"
+    assert any(c[0] == "move_by" for c in calls)
+
+
+def test_x8_rejects_frame_size_mismatch_and_invalid_pixels_with_diagnostics(tmp_path, setup_bundle, monkeypatch, capsys):
+    import queue
+
+    app, px, calls = ready_app(tmp_path, setup_bundle, "3")
+    app._vision_results = queue.SimpleQueue()
+    now = 2000.0
+    monkeypatch.setattr(time, "time", lambda: now)
+    px.status.update(heartbeat_at=now, armed=True, mode="GUIDED", height=20.0, height_at=now, speed=0.05)
+    app.state = "Flying"
+    app.logic.set_targets([dict(id="1-01", x=0.0, y=0.0)], 1)
+    app.step(10.0, now)
+    app.step(11.0, now)
+    calls.clear()
+
+    # Wrong frame resolution must be rejected instead of computing bogus offsets.
+    now += 0.2
+    app._vision_results.put({
+        "type": "people", "time": now - 0.1, "infer_s": 0.1, "imgsz": 256, "frame_size": (640, 480),
+        "detections": [{"px": 320.0, "py": 240.0, "confidence": 0.9}],
+    })
+    app._drain_vision(11.2)
+    assert app._deliver["phase"] == "centre" and not calls
+    assert app._deliver["reject_counts"]["frame size mismatch"] == 1
+
+    # Out-of-bounds pixel must not crash DroneApp.
+    app._vision_results.put({
+        "type": "people", "time": now - 0.05, "infer_s": 0.1, "imgsz": 256, "frame_size": (1280, 720),
+        "detections": [{"px": 1280.0, "py": 360.0, "confidence": 0.9}],
+    })
+    app._drain_vision(11.3)
+    assert app._deliver["reject_counts"]["invalid projection"] == 1
+
+    # Future timestamp rejected distinctly from stale frames.
+    app._vision_results.put({
+        "type": "people", "time": now + 0.2, "infer_s": 0.1, "imgsz": 256, "frame_size": (1280, 720),
+        "detections": [{"px": 640.0, "py": 360.0, "confidence": 0.9}],
+    })
+    app._drain_vision(11.4)
+    assert app._deliver["reject_counts"]["future frame"] == 1
+
+    out = capsys.readouterr().out
+    assert "640x480 != 1280x720" in out
+    assert "invalid projection" in out
+    assert "future frame" in out
+    app.step(17.0, now)
+    assert "frame size mismatch=1" in capsys.readouterr().out
+
+
+def test_x8_prefers_freshest_frame_and_uses_frame_pose_for_offset(tmp_path, setup_bundle, monkeypatch):
+    import queue
+
+    from shared.geo import to_gps
+
+    app, px, calls = ready_app(tmp_path, setup_bundle, "3")
+    app._vision_results = queue.SimpleQueue()
+    now = 3000.0
+    monkeypatch.setattr(time, "time", lambda: now)
+    px.status.update(heartbeat_at=now, armed=True, mode="GUIDED", height=20.0, height_at=now, heading=0.0, speed=0.0)
+    app.state = "Flying"
+    app.logic.set_targets([dict(id="1-01", x=0.0, y=0.0)], 1)
+    app.step(10.0, now)
+    app.step(11.0, now)
+
+    # Frame captured at x=0 sees person straight below (0, 0). Drone then drifted +2 m east.
+    frame_t = now + 0.1
+    px.status.update(lat=ORIGIN[0], lon=ORIGIN[1], height=20.0, height_at=frame_t, heading=0.0, roll=0.0, pitch=0.0)
+    px._record_pose(frame_t)
+    now = frame_t + 0.25
+    lat, lon = to_gps(2.0, 0.0, ORIGIN)
+    px.status.update(lat=lat, lon=lon, height=20.0, height_at=now, heading=0.0, roll=0.0, pitch=0.0)
+    px._record_pose(now)
+
+    # Queue an older frame with an off-centre detection and a newer frame with the person directly below frame_t.
+    app._vision_results.put({
+        "type": "people", "time": frame_t - 0.05, "frame_size": (1280, 720),
+        "detections": [{"px": 100.0, "py": 360.0, "confidence": 0.9}],
+    })
+    app._vision_results.put({
+        "type": "people", "time": frame_t, "frame_size": (1280, 720),
+        "detections": [{"px": 640.0, "py": 360.0, "confidence": 0.9}],
+    })
+    app._drain_vision(11.35)
+    move_calls = [c for c in calls if c[0] == "move_by"]
+    assert len(move_calls) == 1
+    # set_position_target_local_ned_send args: (..., type_mask, ahead_m, right_m, z, ...)
+    assert move_calls[0][1][5] == pytest.approx(0.0, abs=0.05)
+    assert move_calls[0][1][6] == pytest.approx(-2.0, abs=0.05)
+    assert app._deliver["reject_counts"]["superseded"] == 1
+
+
+def test_x8_does_not_repeat_a_failed_descent_after_reacquisition(tmp_path, setup_bundle):
+    app, px, calls = ready_app(tmp_path, setup_bundle, "3")
+    px.status.update(armed=True, mode="GUIDED", height=20)
+    app.state = "Flying"
+    app.logic.set_targets([dict(id="1-01", x=0, y=0)], 1)
+    app.step(3, 2)
+    app.step(4, 3)
+    centred = [{"px": 640, "py": 360}]
+    app._step_centre(centred, 5)
+    px.status.update(height=10)
+    app.step(11, 4)
+    app.step(17, 5)
+    assert app._deliver["stage"] == 0
+    px.status.update(height=20)
+    app.step(23, 6)
+    app._step_centre(centred, 24)
+    px.status.update(height=10)
+    app.step(30, 7)
+    app.step(36, 8)
+    assert app._deliver is None and app.logic.release.kits == 5
+    assert any(m.get("result") == "target_lost" for m in app.radio.links.waiting().values())
+
+
+def test_x8_can_divert_once_during_level_transit_only(tmp_path, setup_bundle, monkeypatch):
+    app, px, calls = ready_app(tmp_path, setup_bundle, "3")
+    px.status.update(armed=True, mode="GUIDED", height=20, height_at=time.time())
+    app.state = "Flying"
+    app.setup = {**app.setup, "fence": [[-100, -100], [100, -100], [100, 100], [-100, 100]]}
+    refused = []
+    monkeypatch.setattr(app.radio, "refuse", lambda msg, reason: refused.append(msg["list_number"]))
+
+    def send(n, x):
+        app.handle_message(dict(type="targets", list_number=n, targets=[dict(id=f"1-{n:02d}", x=x, y=0)]))
+
+    send(1, 90)
+    app.step(3, 2)
+    assert app.build_status()["state"] == "Flying"
+    send(2, 150)
+    px.status.update(height=10)
+    send(3, 40)
+    px.status.update(height=20)
+    app._deliver["phase"] = "centre"
+    send(4, 40)
+    app._deliver["phase"] = "goto"
+    assert refused == [2, 3, 4]
+    assert app.logic.current_target()["id"] == "1-01"
+    send(5, 40)
+    assert app._deliver["id"] == app.build_status()["target"] == "1-05"
+    assert app._deliver["started"] == 3 and app.build_status()["state"] == "Delivering"
+    send(6, 60)
+    assert refused[-1] == 6
+    assert len([c for c in calls if c[0] == "go_to"]) == 2
+
+
+def test_bad_order_is_refused_without_crashing_and_invalid_strip_list_rejected(tmp_path, setup_bundle):
+    calls = 0
+
+    def boom(msg):
+        nonlocal calls
+        calls += 1
+        raise KeyError("bad strip")
+
+    gcs = Links("1", session=1, on_gcs=True)
+    radio = DroneRadio(
+        "1", session=1, on_message=boom, on_setup=lambda d: None,
+        build_status=lambda: {}, stored_checksum=lambda: None,
+    )
+    gcs.queue_until_confirmed({"type": "strip_list", "plan_number": 1, "strips": [99], "id": 77})
+    (pkt,) = gcs.due("wifi", 0.0)
+    assert radio.handle_packet(pkt, "lora", 0.0) is False
+    assert radio.handle_packet(pkt, "wifi", 0.1) is False
+    assert calls == 1
+    refused = [m for m in radio.links.waiting().values() if m["type"] == "refused"]
+    assert [(m["order_number"], m["reason"]) for m in refused] == [(1, "other reason")]
+
+    # Invalid strip number is refused before mutating scout state.
+    app, _, _ = ready_app(tmp_path, setup_bundle)
+    app.handle_message({"type": "strip_list", "plan_number": 5, "strips": [99], "session": 1, "number": 3})
+    assert app.logic.strips == [] and app.logic.plan_number is None
+    assert any(m["type"] == "refused" for m in app.radio.links.waiting().values())
+
+
+def test_wifi_sender_drops_rejected_picture_and_keeps_network_failure(tmp_path, monkeypatch):
+    import sys
+    import types
+    from drone.wifi_sender import run_wifi_sender
+
+    mq = MediaQueue(tmp_path / "outbox")
+    bad_path = mq.enqueue_jpeg("detection", "1-01", b"\xff\xd8\xffbad", 1.0)
+    net_path = mq.enqueue_jpeg("detection", "1-02", b"\xff\xd8\xffnet", 2.0)
+    stop = asyncio.Event()
+    sent = []
+
+    class FakeWS:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def send(self, data):
+            sent.append(data)
+
+        async def recv(self):
+            if len(sent) == 2:
+                return json.dumps({"ok": False, "error": "corrupt"})
+            stop.set()
+            raise OSError("dropped")
+
+    monkeypatch.setitem(sys.modules, "websockets", types.SimpleNamespace(connect=lambda *a, **kw: FakeWS()))
+    asyncio.run(run_wifi_sender("ws://127.0.0.1:8000/ws/media/1", mq, stop))
+    assert not bad_path.exists() and not bad_path.with_suffix(".json").exists()
+    assert net_path.exists() and net_path.with_suffix(".json").exists()
+    assert mq.next_picture()[0]["id"] == "1-02"
+
+
+def _other_setup() -> dict[str, Any]:
+    """A setup for a different plan, so a different checksum."""
+    settings, drones = load_mission_bundle()
+    settings = {**settings, "strip_spacing_m": settings["strip_spacing_m"] + 1}
+    return setup_data(make_plan(boundary_to_metres(load_kml(REF_KML), ORIGIN), ORIGIN, settings, drones))
+
+
+def test_a_new_plan_starts_a_fresh_mission_but_a_restart_keeps_progress(tmp_path: Path) -> None:
+    mission_cfg, drones = load_mission_bundle()
+    first, second = _real_setup(), _other_setup()
+    assert first["checksum"] != second["checksum"]
+
+    scout = DroneApp("1", drones["1"], mission_cfg, tmp_path / "d1", _make_pixhawk("1")[0])
+    assert scout.save_setup(first) is None
+    assert scout.logic.set_strip_list([1, 2], 2817)
+    scout.logic.strips_done.add(1)
+    scout.logic.counter = 7
+    scout.save_state()
+    # The program restarts, or the same plan is sent again: the mission goes on
+    scout = DroneApp("1", drones["1"], mission_cfg, tmp_path / "d1", _make_pixhawk("1")[0])
+    assert scout.save_setup(first) is None
+    assert (scout.logic.plan_number, scout.logic.strips_done) == (2817, {1})
+    # A different plan is a new mission: an old strip must never count as searched, and a low number must be taken
+    assert scout.save_setup(second) is None
+    assert (scout.logic.plan_number, scout.logic.strips, scout.logic.strips_done) == (None, [], set())
+    assert scout.logic.counter == 7  # report IDs stay unique
+    assert scout.logic.set_strip_list([3], 769)
+    reloaded = DroneApp("1", drones["1"], mission_cfg, tmp_path / "d1", _make_pixhawk("1")[0])
+    assert (reloaded.logic.plan_number, reloaded.logic.strips_done) == (769, set())
+
+    x8 = DroneApp("3", drones["3"], mission_cfg, tmp_path / "d3", _make_pixhawk("3")[0])
+    assert x8.save_setup(first) is None
+    x8.logic.set_kits(2)
+    assert x8.logic.set_targets([{"id": "1-07", "x": 10.0, "y": 20.0}], 2820)
+    x8.logic.served.append({"survivor": "1-05", "x": 5.0, "y": 5.0})
+    x8.save_state()
+    assert x8.save_setup(first) is None
+    assert (x8.logic.release.kits, x8.logic.list_number) == (2, 2820)
+    assert x8.save_setup(second) is None
+    assert x8.logic.release.kits == second["settings"]["kits_per_load"]
+    assert (x8.logic.list_number, x8.logic.targets, x8.logic.served) == (None, [], [])
+    assert not x8.logic.already_served(5.0, 5.0)
+    assert x8.logic.set_targets([{"id": "1-01", "x": 1.0, "y": 2.0}], 768)
+
+
+def test_a_new_plan_is_refused_in_the_air(tmp_path: Path) -> None:
+    mission_cfg, drones = load_mission_bundle()
+    px = _make_pixhawk("3")[0]
+    x8 = DroneApp("3", drones["3"], mission_cfg, tmp_path / "d3", px)
+    assert x8.save_setup(_real_setup()) is None
+    x8.logic.set_kits(2)
+    px.status.update(armed=True)
+    assert x8.save_setup(_other_setup()) == "in the air"
+    assert x8.logic.release.kits == 2
+
+
+def test_the_same_area_planned_again_is_a_new_mission(tmp_path: Path) -> None:
+    """The simulation uploads the same KML from the same GPS origin every run, so the plan alone is identical."""
+    mission_cfg, drones = load_mission_bundle()
+    plan = make_plan(boundary_to_metres(load_kml(REF_KML), ORIGIN), ORIGIN, *load_mission_bundle())
+    first, again = setup_data(new_mission(dict(plan))), setup_data(new_mission(dict(plan)))
+    assert setup_data(plan)["checksum"] == setup_data(dict(plan))["checksum"]
+    assert first["checksum"] != again["checksum"]
+    assert verify_setup_checksum(first) and verify_setup_checksum(again)  # the drone accepts the new field
+    scout = DroneApp("1", drones["1"], mission_cfg, tmp_path / "d1", _make_pixhawk("1")[0])
+    assert scout.save_setup(first) is None
+    scout.logic.strips_done.add(4)
+    assert scout.save_setup(again) is None
+    assert scout.logic.strips_done == set()
+
+
+def test_x8_sidestep_avoids_geofence_wall_and_tracks_chosen_axis(tmp_path: Path, setup_bundle) -> None:
+    from shared.geo import to_gps
+
+    app, px, calls = ready_app(tmp_path, setup_bundle, "3")
+    app.setup = {**app.setup, "fence": [[-10, -10], [10, -10], [10, 10], [-10, 10]]}
+    # Near east fence (0.1 m away) facing north: right (+x) hits wall, so X8 must step left (-x).
+    lat, lon = to_gps(9.9, 0.0, ORIGIN)
+    px.status.update(armed=True, mode="GUIDED", lat=lat, lon=lon, height=3.5, height_at=time.time(), heading=0.0)
+    app.state = "Delivering"
+    app.logic.set_targets([{"id": "1-01", "x": 9.9, "y": 0.0}], 1)
+    app._deliver = dict(
+        id="1-01", target={"id": "1-01", "x": 9.9, "y": 0.0}, stage=2, stalled=0, best=999.0,
+        acquired=True, recovering=False, reacquired=False, phase="centre", started=1.0, seen_at=1.0,
+    )
+    app._step_centre([{"px": 640.0, "py": 360.0}], 2.0)
+    assert app._deliver["phase"] == "sidestep"
+    move_call = [c for c in calls if c[0] == "move_by"][-1]
+    assert move_call[1][6] < 0  # right_m is negative -> stepped left away from east fence
+    assert app._deliver["step_vec"] == pytest.approx((-1.0, 0.0))
+
+    # Moving 0.45 m left (away from east fence) triggers release cleanly.
+    lat2, lon2 = to_gps(9.45, 0.0, ORIGIN)
+    px.status.update(lat=lat2, lon=lon2, height=3.5, height_at=time.time())
+    app._release(px.snapshot(), 3.0)
+    assert any(m["type"] == "delivery" and m["result"] == "delivered" for m in app.radio.links.waiting().values())
+
+
+def test_new_scout_sortie_clears_only_reassigned_progress():
+    logic = ScoutLogic("1", saved={"strips_done": [1, 2], "plan_number": 3})
+    for i in range(10):
+        logic.record_frame_on_strip(1, i / 10)
+    assert logic.set_strip_list([1], 4)
+    assert not logic.set_strip_list([2], 3)
+    assert logic.full_state()["strips_done"] == [2]
+    assert not logic.strip_was_covered(1)[0]
+    assert ScoutLogic("1", saved=logic.dump()).full_state()["strips_done"] == [2]

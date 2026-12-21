@@ -92,6 +92,7 @@ class LivePlanFakeRuntime:
             },
             "up": {d: self._up(d, now) for d in self.drones},
             "safe_to_load": self.safe_to_load,
+            "kits_at_base": 7,
             "safe_to_approach": ["2"],
             "can_launch": ["2"] if self.state["stage"] == "Running" else [],
         }
@@ -107,12 +108,13 @@ class LivePlanFakeRuntime:
             self.state["drones"]["1"].update({"state": "Searching", "armed": True, "strip": 1, "x": 15.0, "y": 80.0})
             self.state["strips"]["1"]["status"] = "Flying"
             self.state["survivors"]["1-01"] = {
-                "id": "1-01", "status": "Confirmed", "job": "Queued",
+                "id": "1-01", "status": "Confirmed", "job": "Queued", "last_failure": "target_lost",
                 "x": 45.0, "y": 110.0, "exact": False, "sightings": {},
                 "confidence": 0.91, "found_by": "1", "created_at": time.time(),
                 "tries": 0, "active_list": None, "not_found_at": None,
                 "delivered_at": None, "kit": False, "proofs": [],
             }
+            self.state["survivors"]["2-36"] = {**self.state["survivors"]["1-01"], "id": "2-36", "status": "Doubtful"}
             self.state["x8"]["sent"] = [{"id": "1-01", "x": 45.0, "y": 110.0}]
             self.state["messages"].append({"time": time.time(), "text": "Mission started"})
         elif name == "plan":
@@ -202,11 +204,14 @@ def test_headless_chromium_setup_flight_map_and_hold_cancel(tmp_path: Path):
             overlap_inp = page.locator("label.field:has-text('Strip overlap') input")
             overlap_inp.wait_for(state="visible")
             assert not overlap_inp.is_disabled()
+            page.locator("label.field:has-text('Starting kits') input").fill("8")
 
             page.locator("button:has-text('Make plan')").click()
             page.wait_for_timeout(150)
             plan_actions = [d for n, d in rt.actions if n == "plan"]
             assert "strip_spacing_m" not in plan_actions[-1]["settings"]
+
+            assert plan_actions[-1]["settings"]["kits_per_load"] == 8
 
             # Lower 7-inch height to 20 m without editing overlap -> spacing stays unchanged (19), overlap updates to ~1.7%
             h2_inp = page.locator(".group.drone-2 label.field:has-text('Height') input")
@@ -248,7 +253,11 @@ def test_headless_chromium_setup_flight_map_and_hold_cancel(tmp_path: Path):
             assert page.locator(".drone-card").nth(1).locator(".links .bad").all_text_contents() == ["Wi-Fi down"]
 
             # Survivor card and message log populated
-            assert "1-01" in page.locator(".found").inner_text()
+            assert "Node 1" in page.locator(".found").inner_text()
+            assert "1-01" not in page.locator(".found").inner_text()
+            assert "Lost sight of person. Retry queued" in page.locator(".found").inner_text()
+            assert page.locator(".surv-card").count() == 1
+            assert page.locator(".survivor-mark").count() == 1
             assert "Mission started" in page.locator(".messages").inner_text()
 
             # Settings locked after Start
@@ -262,8 +271,10 @@ def test_headless_chromium_setup_flight_map_and_hold_cancel(tmp_path: Path):
             rt.state["pad"]["alarm_since"] = time.time()
             rt.state["pad"]["blocked"] = {"1": time.time()}
             page.wait_for_selector(".alarm")
+            rt.state["drones"]["3"]["kits"] = rt.state["x8"]["kits"] = 1
             rt.safe_to_load = True
-            page.wait_for_selector(".load")
+            page.wait_for_timeout(500)
+            assert page.locator(".load").count() == 0
             launch_btn = page.locator("button:has-text('Launch 7-inch scout')")
             launch_btn.wait_for(state="visible")
 
@@ -283,6 +294,14 @@ def test_headless_chromium_setup_flight_map_and_hold_cancel(tmp_path: Path):
             expecting_abort = False
             page.wait_for_selector(".load")
             assert not launch_btn.is_disabled()
+            reload_input = page.locator(".load input")
+            reload_input.fill("8")
+            assert page.locator(".load button").is_disabled()
+            reload_input.fill("6")
+            assert "7 aboard / 1 left at base" in page.locator(".load").inner_text()
+            page.locator(".load button").click()
+            page.wait_for_timeout(200)
+            assert ("kits_loaded", {"added": 6}) in rt.actions
 
             # 4. Hold 2 s emergency button: short press cancels cleanly; full 2 s triggers land_all
             hold_btn = page.locator("button.hold-button")
@@ -322,6 +341,7 @@ def test_headless_chromium_setup_flight_map_and_hold_cancel(tmp_path: Path):
             summary = page.locator(".report").inner_text()
             assert "1 of 1 survivors got a kit in 08:20" in summary
             row = page.locator(".report tbody tr").inner_text()
+            assert "Node 1" in row and "Delivered" in row and "Lost sight" not in row
             assert "-35.36" in row and "149.16" in row and "02:05" in row
             assert page.locator(".report tbody img").count() == 2
 

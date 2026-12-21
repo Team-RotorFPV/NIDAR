@@ -18,9 +18,13 @@ def find_people(
     image: Any,
     model: Any,
     min_confidence: float = 0.25,
+    imgsz: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Run `model` on `image` and return people as {px, py, box, confidence}."""
-    results = model.predict(image, classes=[PERSON_CLASS_ID], conf=min_confidence, verbose=False)
+    """Run `model` on `image` and return people as {px, py, box, confidence} in original image pixels."""
+    kwargs: dict[str, Any] = {"classes": [PERSON_CLASS_ID], "conf": min_confidence, "verbose": False}
+    if imgsz is not None:
+        kwargs["imgsz"] = int(imgsz)
+    results = model.predict(image, **kwargs)
     out: list[dict[str, Any]] = []
     for res in results:
         boxes = getattr(res, "boxes", None)

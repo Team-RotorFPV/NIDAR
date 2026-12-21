@@ -178,6 +178,11 @@ def test_real_plan_to_recall_and_disarmed_report(tmp_path, reference):
     assert ("3", "launch") not in orders
     now += 3.1
     status("3")
+    # Missing picture never auto-confirms.
+    assert control.state["survivors"]["1-01"]["status"] == "Doubtful"
+    assert ("3", "launch") not in orders
+    send("picture", report="1-01", path="1-01.jpg", time=now - 3.1)
+    send("picture_result", report="1-01", person=True, time=now - 3.1)
     # A confirmed target cannot override expired preflight data at the pad.
     assert ("3", "launch") not in orders
     send("checks", "3", items=dict.fromkeys(READY_ITEMS, True))

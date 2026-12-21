@@ -62,8 +62,8 @@ class Pixhawk:
             "mission_seq": None,
             "prearm_ok": None,
             "echo_at": 0.0,
-            "range_m": None,
-            "range_at": 0.0,
+            "height_at": 0.0,
+            "speed": None,
         }
 
     def start(self) -> None:
@@ -112,6 +112,8 @@ class Pixhawk:
                 st["lat"] = msg.lat / 1e7
                 st["lon"] = msg.lon / 1e7
                 st["height"] = msg.relative_alt / 1000.0
+                st["height_at"] = now
+                st["speed"] = math.hypot(msg.vx, msg.vy) / 100.0
                 if msg.hdg != 65535:
                     st["heading"] = msg.hdg / 100.0
                 self._record_pose(now)
@@ -132,10 +134,6 @@ class Pixhawk:
                   and msg.result == mav.MAV_RESULT_ACCEPTED and msg.target_system == self.pi_sysid
                   and msg.target_component == 1):
                 st["echo_at"] = now
-            elif kind == "DISTANCE_SENSOR" and msg.orientation == mav.MAV_SENSOR_ROTATION_PITCH_270:
-                if msg.min_distance <= msg.current_distance <= msg.max_distance and msg.current_distance > 0:
-                    st["range_m"] = msg.current_distance / 100
-                    st["range_at"] = now
             elif kind == "MISSION_CURRENT":
                 st["mission_seq"] = int(msg.seq)
 

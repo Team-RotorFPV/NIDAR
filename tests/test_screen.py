@@ -275,12 +275,12 @@ def test_media_ws_ip_checks_decodability_and_picture_serving(tmp_path: Path):
     # Traversal outside runtime.folder blocked
     assert loopback.get("/api/pictures/../../pyproject.toml").status_code in (403, 404)
 
-    # Video stream yields MJPEG frame cleanly
-    with loopback.stream("GET", "/api/video/1") as resp:
-        assert resp.status_code == 200
-        assert "multipart/x-mixed-replace" in resp.headers["content-type"]
-        chunk = next(resp.iter_bytes())
-        assert b"--frame" in chunk and jpg in chunk
+    # Video is the newest frame as one short response. An endless stream per drone would hold one of the
+    # browser's 6 connections each, and the screen's state requests would wait behind them.
+    resp = loopback.get("/api/video/1")
+    assert resp.status_code == 200 and resp.headers["content-type"] == "image/jpeg" and resp.content == jpg
+    assert loopback.get("/api/video/2").status_code == 404  # no frame yet
+    assert loopback.get("/api/video/9").status_code == 404
 
 
 def test_report_serving_and_export(tmp_path: Path):

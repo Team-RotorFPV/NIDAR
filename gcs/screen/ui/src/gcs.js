@@ -11,11 +11,26 @@ export function useGcs() {
   const [lost, setLost] = useState(false);
   const [error, setError] = useState('');
 
+  // Older, already-running missions have no server-assigned node numbers.
+  const legacy = useRef({ start: null, numbers: new Map() });
   const poll = useCallback(async () => {
     try {
       const answer = await fetch('/api/state', { signal: AbortSignal.timeout(TIMEOUT_MS) });
       if (!answer.ok) throw new Error(answer.statusText);
-      setSnap(await answer.json());
+      const state = await answer.json();
+      if (legacy.current.start !== state.started_at) {
+        legacy.current = { start: state.started_at, numbers: new Map() };
+      }
+      const numbers = legacy.current.numbers;
+      for (const [id, s] of Object.entries(state.survivors)) {
+        if (s.status !== 'Confirmed' && !s.kit) {
+          delete state.survivors[id];
+          continue;
+        }
+        if (!numbers.has(id)) numbers.set(id, s.node ?? numbers.size + 1);
+        s.node = numbers.get(id);
+      }
+      setSnap(state);
       setLost(false);
     } catch {
       setLost(true);
@@ -105,15 +120,24 @@ export const hectares = (ring) => {
 /** Width in metres of the ground one image of this drone shows. */
 export const seenWidth = (drone) => (drone.height_m * drone.camera.width) / drone.camera.focal_px;
 
+export const lastFailure = (s) => ({
+  centring_failed: 'Could not centre',
+  target_lost: 'Lost sight of person',
+  out_of_time: 'Delivery timed out',
+  release_failed: 'Kit release failed',
+})[s.last_failure];
+
 /** How sure we are and where the kit is, in words. */
 export function survivorText(s, startedAt) {
   if (s.kit) return `Kit delivered ${minutes(s.delivered_at - startedAt)}`;
   if (s.job === 'Active') return 'X8 is flying there';
-  if (s.job === 'Queued') return 'Next for the X8';
+  if (s.job === 'Queued') return lastFailure(s) ? `${lastFailure(s)}. Retry queued` : 'Next for the X8';
   if (s.job === 'Unknown') return 'Asking the X8 what happened';
+  if (s.job === 'ReleaseFault') return 'Inspect the kit release before retrying the X8';
   if (s.job === 'NotFound') return 'X8 found nobody here';
+  if (lastFailure(s)) return lastFailure(s) + '. Waiting for retry';
   if (s.status === 'New') return 'Checking the picture';
-  if (s.status === 'Doubtful') return 'Laptop sees nobody in the picture';
+  if (s.status === 'Doubtful') return 'Target unconfirmed. No X8 dispatch.';
   return 'Waiting for a kit';
 }
 

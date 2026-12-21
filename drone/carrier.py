@@ -10,7 +10,7 @@ from shared.camera_math import pixel_to_metres
 DELIVERY_STAGES = ((20.0, 1.5), (10.0, 0.7), (3.5, 0.3))
 SIDE_STEP_M = 0.5
 SERVED_RADIUS_M = 2.0
-MAX_CENTER_TRIES = 5
+MAX_STALLED_CORRECTIONS = 5
 
 
 class CarrierLogic:

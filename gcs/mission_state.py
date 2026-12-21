@@ -144,6 +144,9 @@ class MissionState:
             else:
                 self.data[name] = value
 
+    def remove_survivor(self, sid: str) -> None:
+        del self.data["survivors"][sid]
+
     def set_drone(self, d: str, **fields: Any) -> None:
         self.update({"drones": {d: fields}})
 
