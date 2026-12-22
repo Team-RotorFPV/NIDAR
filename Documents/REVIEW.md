@@ -2,7 +2,7 @@
 
 Date: 20 December 2026. Reviewed by Claude Opus 5.5 and GPT-6.3 Astra, first separately, then Astra cross-examined the disputed points.
 
-Reviewed: [APPROACH.md](APPROACH.md), [SOFTWARE.md](SOFTWARE.md), [DIAGRAMS.md](DIAGRAMS.md), Rulebook 2.2, and ArduPilot documentation and source. This is a paper review. Nothing was simulated in SITL or flown, and the team has not yet picked an ArduPilot version.
+Reviewed: [APPROACH.md](../APPROACH.md), [SOFTWARE.md](SOFTWARE.md), [DIAGRAMS.md](DIAGRAMS.md), Rulebook 2.2, and ArduPilot documentation and source. This is a paper review. Nothing was simulated in SITL or flown, and the team has not yet picked an ArduPilot version.
 
 References: A, S and D are APPROACH, SOFTWARE and DIAGRAMS, followed by the line number or section.
 

@@ -12,13 +12,12 @@ After posing, every mannequin is grounded to exact min_z = 0.000 m.
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
 from typing import Dict, List, Sequence, Tuple
 
 import numpy as np
 
-from geom_lib import SubMesh, add_box, add_cylinder, add_ellipsoid, add_loft, make_ellipse_ring, normalize, rotation_matrix_xyz
+from geom_lib import SubMesh, add_cylinder, add_ellipsoid, add_loft, make_ellipse_ring, normalize, rotation_matrix_xyz
 
 
 def _rot_vec(v: Sequence[float], mat3: np.ndarray) -> np.ndarray:
@@ -163,7 +162,6 @@ def _add_boot(boots_mesh: SubMesh, ankle: np.ndarray, shin_dir: np.ndarray, foot
     up = np.array([0.0, 0.0, 1.0]) if abs(fwd[2]) < 0.85 else -normalize(shin_dir)
     right = normalize(np.cross(fwd, up))
     up = normalize(np.cross(right, fwd))
-    mat = np.column_stack([right, fwd, up])
 
     # Ankle cuff collar
     c_top = ankle + up * (0.032 * scale)

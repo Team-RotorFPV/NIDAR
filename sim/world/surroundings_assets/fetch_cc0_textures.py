@@ -8,14 +8,13 @@ Verifies strict zero-magenta compliance against the mannequin garment colours.
 from __future__ import annotations
 
 import io
-import json
 import urllib.request
 from pathlib import Path
 from typing import Dict, List, Tuple
 
 import numpy as np
 from PIL import Image
-from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter
+from scipy.ndimage import distance_transform_edt
 
 HERE = Path(__file__).resolve().parent
 TEX_DIR = HERE / "textures"

@@ -327,7 +327,6 @@ def build_camp_chair(mesh_dir: Path, name: str, fabric_tex: str) -> Dict[str, ob
 
     frame = SubMesh("frame", smooth=True)
     # 4 crossed X-frame leg pairs
-    corners = [(-sw * 0.5, -sd * 0.5), (sw * 0.5, -sd * 0.5), (sw * 0.5, sd * 0.5), (-sw * 0.5, sd * 0.5)]
     # Front/Back X's
     for y in (-sd * 0.5, sd * 0.5):
         add_cylinder(frame, (-sw * 0.5, y, 0.012), (sw * 0.5, y, seat_z), 0.012, 0.012, n_seg=8)

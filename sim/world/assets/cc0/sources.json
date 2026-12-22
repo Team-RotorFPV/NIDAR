@@ -25,32 +25,6 @@
       "roughness": "roughness.jpg"
     }
   },
-  "dry_ground_01": {
-    "source": "https://polyhaven.com/a/dry_ground_01",
-    "license": "CC0 1.0 Universal (Public Domain)",
-    "authors": {
-      "Rob Tuytel": "All"
-    },
-    "resolution": "2k",
-    "files": {
-      "albedo": "albedo.jpg",
-      "normal": "normal.jpg",
-      "roughness": "roughness.jpg"
-    }
-  },
-  "riet_01": {
-    "source": "https://polyhaven.com/a/riet_01",
-    "license": "CC0 1.0 Universal (Public Domain)",
-    "authors": {
-      "Rob Tuytel": "All"
-    },
-    "resolution": "1k",
-    "files": {
-      "albedo": "albedo.jpg",
-      "normal": "normal.jpg",
-      "roughness": "roughness.jpg"
-    }
-  },
   "dirt": {
     "source": "https://polyhaven.com/a/dirt",
     "license": "CC0 1.0 Universal (Public Domain)",
@@ -124,19 +98,6 @@
       "Charlotte Baglioni": "All"
     },
     "resolution": "1k",
-    "files": {
-      "albedo": "albedo.jpg",
-      "normal": "normal.jpg",
-      "roughness": "roughness.jpg"
-    }
-  },
-  "aerial_grass_rock": {
-    "source": "https://polyhaven.com/a/aerial_grass_rock",
-    "license": "CC0 1.0 Universal (Public Domain)",
-    "authors": {
-      "Rob Tuytel": "All"
-    },
-    "resolution": "2k",
     "files": {
       "albedo": "albedo.jpg",
       "normal": "normal.jpg",

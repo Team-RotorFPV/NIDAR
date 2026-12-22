@@ -14,7 +14,6 @@ import argparse
 import json
 import math
 import subprocess
-import sys
 import tempfile
 import threading
 import xml.etree.ElementTree as ET

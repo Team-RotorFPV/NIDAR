@@ -34,58 +34,9 @@ ASSET_ROOT_REL = "staging_assets"
 ASSET_DIR = Path(__file__).resolve().parent / ASSET_ROOT_REL
 MANIFEST_PATH = ASSET_DIR / "manifest.json"
 
-RESERVED_BOUNDS: Dict[str, float] = {
-    "x_min": -18.0,
-    "x_max": 18.0,
-    "y_min": -25.0,
-    "y_max": 14.0,
-    "fence_y": -6.0,
-    "opening_x_min": -6.0,
-    "opening_x_max": 6.0,
-}
-
-# Distinct unobstructed spawn poses on the 3.6576 m square mat (all facing +Y north, yaw = pi/2).
-# Clearances verified against DRONES.md rotor diameters:
-#   scout_9inch radius ~0.40 m, scout_7inch radius ~0.32 m, x8_carrier radius ~0.72 m.
-#   Minimum rotor-tip-to-tip gap >= 0.78 m; minimum edge margin >= 0.33 m.
-SPAWN_POSES: Dict[str, Dict[str, float]] = {
-    "scout_9inch": {
-        "x": -0.92,
-        "y": 0.90,
-        "z": MAT_TOP_Z,
-        "roll": 0.0,
-        "pitch": 0.0,
-        "yaw": math.pi * 0.5,
-        "clearance_radius_m": 0.40,
-    },
-    "scout_7inch": {
-        "x": 0.92,
-        "y": 0.90,
-        "z": MAT_TOP_Z,
-        "roll": 0.0,
-        "pitch": 0.0,
-        "yaw": math.pi * 0.5,
-        "clearance_radius_m": 0.32,
-    },
-    "x8_carrier": {
-        "x": 0.00,
-        "y": -0.78,
-        "z": MAT_TOP_Z,
-        "roll": 0.0,
-        "pitch": 0.0,
-        "yaw": math.pi * 0.5,
-        "clearance_radius_m": 0.72,
-    },
-}
-
 PERSON_VARIANTS: Tuple[str, ...] = tuple(f"mannequin_{i:02d}" for i in range(1, 11))
 
 TABLE_TOP_Z = 0.74
-
-
-def get_spawn_poses() -> Dict[str, Dict[str, float]]:
-    """Return a copy of named unobstructed spawn poses on the launch/landing mat."""
-    return {name: dict(pose) for name, pose in SPAWN_POSES.items()}
 
 
 def _load_manifest() -> Dict[str, object]:
