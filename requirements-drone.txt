@@ -1,0 +1,15 @@
+# Python 3.12+ on each drone's Pi (ARM64 Linux)
+# These pins are copied from requirements-gcs.txt (installed in the Windows laptop
+# .venv, Python 3.12.10); they have NOT been tested on the Pi yet. Confirm that
+# they install and run on ARM64 Linux, then keep the exact same versions on all
+# three drones.
+# Not listed: nidar_release (X8 kit-release driver, installed separately on the
+# X8 only).
+pymavlink==2.4.50
+pyserial==3.5
+PyYAML==6.0.5
+numpy==2.2.6
+opencv-python==4.12.0.88
+websockets==17.4
+ultralytics==8.4.250
+ncnn==1.0.20261020   # runs the exported model, Ultralytics imports it

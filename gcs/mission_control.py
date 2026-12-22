@@ -21,6 +21,7 @@ both links until the drone confirms it, drops the IDs in "cancels", and sends ur
 Events are dicts with "type". From the operator:
 
     new_kml, plan (plan), start, launch (drone), loaded, return_all, land_all
+    pause (drone or all, land), resume (drone or all), continue, restart (drone), new_mission (plan)
 
 From the links. Positions are metres from the origin, angles degrees, times UTC seconds. Every message
 has to be passed on once, in order, and an old status may not follow a newer one:
@@ -60,13 +61,15 @@ from typing import Any
 
 from gcs.dispatcher import Dispatcher
 from gcs.mission_state import (
-    DRONES, FLYING, LAUNCHING, LINK_WEAK_S, NO_ANSWER_S, PAD, SCOUTS, X8, MissionState, new_launch, write_file,
+    DRONES, FLYING, LAUNCHING, LINK_WEAK_S, NO_ANSWER_S, PAD, SCOUTS, X8, MissionState, new_launch, new_state,
+    write_file,
 )
 from gcs.pad import Pad
 from gcs.strip_manager import StripManager
-from gcs.survivors import Survivors
+from gcs.survivors import OPEN_JOBS, Survivors
 from shared.geo import distance, to_gps, to_metres
 from shared.logger import Logger
+from shared.messages import ORDERS
 
 Event = dict[str, Any]
 Command = dict[str, Any]
@@ -135,6 +138,7 @@ class MissionControl:
         self.dispatcher.observe(now)
         self._update_stage(now)
         if self.stage == "Running":
+            self._follow_pauses(now)
             self.strips.run(now)
             self.dispatcher.decide(now)
         else:
@@ -142,6 +146,7 @@ class MissionControl:
         pad_unused = self.pad.run(now, may_order=self.stage in ("Running", "Finishing"))
         if self.stage == "Running":
             self._launch_next(pad_unused, now)
+        self.dispatcher.show_route(now)
         if self.stage == "Done":
             self._save_report()
 
@@ -250,74 +255,223 @@ class MissionControl:
     def _on_launch(self, event: Event, now: float) -> None:
         self.late_launch(event["drone"], now)
 
-    def _on_retry(self, event: Event, now: float) -> None:
-        problems = self.retry(event.get("drone"), now)
-        if problems:
-            self.state.note(now, "Retry refused: " + ", ".join(problems))
+    # Pause, resume, continue and restart. Every *_problems() returns what stops it, for the screen. Empty means possible
 
-    def retry_problems(self, d: str | None, now: float) -> list[str]:
-        """What stops retrying one drone (or continuing the whole mission when d is None)."""
-        if self.state["plan"] is None:
-            return ["no plan"]
+    def _drones(self, event: Event) -> tuple[str, ...]:
+        """One drone, or all if the event names none."""
+        return (event["drone"],) if event.get("drone") else DRONES
+
+    def pause_problems(self, d: str, now: float, land: bool = False) -> list[str]:
+        r = self.state.drone(d)
+        if self.stage != "Running":
+            return [f"the mission is in stage {self.stage}"]
+        if r["heard_at"] is None:
+            return ["it was never heard"]
+        if r.get("paused") and (not land or r["paused"] == "land"):
+            return ["it is paused already"]
+        if land and not self.state.flying(d, now):
+            return ["it is not flying"]
+        return []
+
+    def _on_pause(self, event: Event, now: float) -> None:
+        """Fly to the waiting point and hover there, or land with `land`. The X8 finishes its delivery first."""
+        land = bool(event.get("land"))
+        drones = [d for d in self._drones(event) if not self.pause_problems(d, now, land)]
+        for d in drones:
+            self._stop_countdown(d)
+            if self.state.drone(d)["launch"]["state"] == "Waiting":
+                self.state.set_launch(d, state=None)
+            self.state.set_drone(d, paused="land" if land else "hover")
+            if d == X8:
+                self.dispatcher.forget()
+        if drones:
+            self.state.note(now, f"{'Coming back' if land else 'Paused'}: drone {', '.join(drones)}")
+
+    def _follow_pauses(self, now: float) -> None:
+        m = self.state.settings
+        for d in DRONES:
+            r = self.state.drone(d)
+            if not r.get("paused") or not self.state.flying(d, now) or r["pilot"] or r["lost"]:
+                continue
+            wait = m["x8_wait_allowance_s"] if d == X8 else m["wait_allowance_s"]
+            needed = m["battery_low_pct"] + self.state.percent_for(d, self.state.home_s(d) + wait + self.state.land_s(d))
+            if r["paused"] == "hover" and (r["battery"] is None or r["battery"] <= needed):
+                self.state.set_drone(d, paused="land")
+                self.state.note(now, f"Drone {d} lands during its pause, its battery is needed for the landing")
+            finishing_drop = r["state"] == "Delivering" and self.state.order_status(d, "go_wait") == "confirmed"
+            # Not before it has left the pad: the way to the waiting point starts low there
+            if r["launch"]["state"] == "Clear" and r["state"] not in ("WaitingToLand", "Landing", "Returning") and not finishing_drop:
+                self.state.ensure(d, "go_wait", now)
+
+    def resume_problems(self, d: str, now: float) -> list[str]:
+        r, user = self.state.drone(d), self.pad.user
+        if self.stage != "Running":
+            return [f"the mission is in stage {self.stage}"]
+        if not r.get("paused"):
+            return ["it is not paused"]
+        if not self.state.flying(d, now):
+            problems = self.ready_check(d, now, retrying=True)
+            return [p for p in problems if p != "0 kits loaded"]  # then it waits for a load as usual
+        if r["state"] in ("Landing", "Returning") or (user and user["drone"] == d and user["why"] == "Landing"):
+            return ["it is landing. Resume it when it is on the ground"]
+        return []
+
+    def _on_resume(self, event: Event, now: float) -> None:
+        for d in self._drones(event):
+            if not self.state.drone(d).get("paused"):
+                continue
+            problems = self.resume_problems(d, now)
+            if problems:
+                self.state.note(now, f"Drone {d} stays paused: " + ", ".join(problems))
+                continue
+            self.state.set_drone(d, paused=None)
+            if d == X8:
+                self._x8_goes_on(now)
+            elif not self.strips.give_list(d, now):
+                self.state.note(now, f"Drone {d} has no strip left that it can fly now")
+                continue
+            elif not self.state.flying(d, now):
+                self._queue_scout(d, now, True)
+            self.state.note(now, f"Resumed: drone {d}")
+
+    def _x8_goes_on(self, now: float) -> None:
+        """It takes targets again. On the ground it launches with the kits it has, after a countdown."""
+        self.dispatcher.forget()
+        if self.state.flying(X8, now):
+            return
+        kits = self.state.drone(X8)["kits"] or 0
+        self.state.update({"x8": {"cleared": kits > 0, "kits": kits}})
+        self.state.set_drone(X8, launch={**new_launch(), "countdown": True, "retrying": True})
+
+    def _flight_problems(self, now: float) -> list[str]:
+        """What stops any further flight of this mission."""
         if self.stage not in ("Running", "Done"):
             return [f"the mission is in stage {self.stage}"]
         if now - self.state["started_at"] >= self.state.settings["all_back_by_s"]:
             return ["mission time limit reached"]
-        if d is None:
-            if self.stage != "Done":
-                return ["the mission is already running"]
-            if any(self.state.flying(x, now) or self.state.drone(x)["armed"] is True for x in DRONES):
-                return ["wait until all drones are landed and disarmed"]
-            if any(not self.retry_problems(x, now) for x in SCOUTS) or (
-                    self._retry_nodes() and not self.retry_problems(X8, now)):
-                return []
-            return ["no drone ready with work to retry"]
-        r = self.state.drone(d)
-        if self.state.flying(d, now) or r["armed"] is not False or r["launch"]["state"] == "Waiting":
-            return ["drone is not available on the ground"]
-        problems = self.ready_check(d, now, retrying=True)
-        if d in SCOUTS:
-            if not problems and not self.strips.retry_list(d, now):
-                problems.append("no finished strip fits the remaining battery and time")
-        else:
-            if not self._retry_nodes(include_faults=True):
-                problems.append("no undelivered confirmed nodes to retry")
-            if self.dispatcher.kits_at_base():
-                problems = [p for p in problems if p != "0 kits loaded"]
-        return problems
+        return []
 
-    def _retry_nodes(self, include_faults: bool = False) -> list[str]:
-        jobs = ("NotFound", "ReleaseFault") if include_faults else ("NotFound",)
+    def _undelivered(self, faults: bool = False) -> list[str]:
+        jobs = OPEN_JOBS + (("NotFound", "ReleaseFault") if faults else ("NotFound",))
         return [sid for sid, s in self.survivors.all.items()
-                if s["status"] == "Confirmed" and s["job"] in jobs and not s["kit"]]
+                if s["status"] in ("Confirmed", "Doubtful") and s["job"] in jobs and not s["kit"]]
 
-    def retry(self, d: str | None, now: float) -> list[str]:
-        problems = self.retry_problems(d, now)
+    def continue_problems(self, now: float) -> list[str]:
+        problems = self._flight_problems(now)
         if problems:
             return problems
-        scouts = [x for x in SCOUTS if d in (None, x) and not self.retry_problems(x, now)]
-        queued = [x for x in scouts if self.strips.retry(x, now)]
-        nodes = self._retry_nodes(include_faults=d == X8)
-        carrier = self.state.drone(X8)
-        # A loaded X8 can also wait on the pad for fresh sightings from a repeated search.
-        use_x8 = d == X8 or (d is None and (
-            (nodes and not self.retry_problems(X8, now)) or
-            (queued and not self.ready_check(X8, now, retrying=True))
-        ))
-        if not queued and not use_x8:
-            return ["could not send the new strip list"]
+        if self.stage != "Done":
+            return ["the mission is still running"]
+        if any(self.state.flying(d, now) or self.state.drone(d)["armed"] is not False for d in DRONES
+               if self.state.drone(d)["heard_at"] is not None):
+            return ["wait until all drones are landed and disarmed"]
+        if all(s["status"] == "Done" for s in self.strips.all.values()) and not self._undelivered():
+            return ["nothing is left to do"]
+        if self._can_continue(now):
+            return []
+        why = [f"drone {d}: {', '.join(self.ready_check(d, now, retrying=True) or ['no work that fits its battery and the time left'])}"
+               for d in DRONES]
+        return ["no drone can go on", *why]
+
+    def _can_continue(self, now: float) -> list[str]:
+        """The drones that are ready and have unfinished work."""
+        ready = [d for d in DRONES if not self.ready_check(d, now, retrying=True)]
+        scouts = [d for d in SCOUTS if d in ready and self.strips.work_list(d, now)]
+        # A loaded X8 also waits on the pad for people that the scouts still find
+        return scouts + [X8] * (X8 in ready and bool(scouts or self._undelivered()))
+
+    def _on_continue(self, event: Event, now: float) -> None:
+        """Go on after the end with the strips and people that are left. Finished work stays finished."""
+        problems = self.continue_problems(now)
+        if problems:
+            self.state.note(now, "Not continued: " + ", ".join(problems))
+            return
+        drones = self._can_continue(now)
+        queued = [d for d in drones if d in SCOUTS and self.strips.give_list(d, now)]
         self.state.update({"stage": "Running", "ended_at": None, "finish_reason": None})
-        for x in queued:
-            self._queue_scout(x, now, True)
-        if use_x8:
-            for sid in nodes:
-                self.survivors.set_job(sid, "Open", tries=0, last_failure=None)
-            kits = carrier["kits"] or 0
-            self.state.update({"x8": {"going_home": False, "hover_since": None, "sent": [],
-                                      "cleared": kits > 0, "kits": kits}})
-            self.state.set_drone(X8, launch={**new_launch(), "countdown": True, "retrying": True})
-        self.state.note(now, f"Retry queued for scouts {queued} and {len(nodes) if use_x8 else 0} delivery nodes")
+        for d in queued:
+            self._queue_scout(d, now, True)
+        if X8 in drones:
+            self._reopen(self._undelivered())
+            self._x8_goes_on(now)
+        self.state.note(now, f"Mission continues with drone {', '.join(queued + [X8] * (X8 in drones))}")
+
+    def _reopen(self, survivors: list[str]) -> None:
+        for sid in survivors:
+            self.survivors.set_job(sid, "Open", tries=0, last_failure=None)
+
+    def restart_problems(self, d: str, now: float) -> list[str]:
+        problems = self._flight_problems(now)
+        if problems:
+            return problems
+        r = self.state.drone(d)
+        if self.state.flying(d, now) or r["armed"] is not False:
+            return ["it has to land first"]
+        if r["launch"]["state"] == "Waiting":
+            return ["it is about to launch"]
+        problems = self.ready_check(d, now, retrying=True)
+        if d == X8:
+            if not self._undelivered(faults=True):
+                problems.append("nobody is waiting for a kit")
+            if self.dispatcher.kits_at_base():
+                problems = [p for p in problems if p != "0 kits loaded"]
+        elif not problems and not self.strips.work_list(d, now, again=True):
+            problems.append("no strip fits its battery and the time left")
+        return problems
+
+    def _on_restart(self, event: Event, now: float) -> None:
+        """A scout flies the strips it has left, or all of them if none is. The X8 goes to everyone without a kit."""
+        d = event["drone"]
+        problems = self.restart_problems(d, now)
+        if not problems and d in SCOUTS and not self.strips.give_list(d, now, again=True):
+            problems = ["it refused the last strip list, try again in a moment"]
+        if problems:
+            self.state.note(now, f"Drone {d} not restarted: " + ", ".join(problems))
+            return
+        self.state.update({"stage": "Running", "ended_at": None, "finish_reason": None})
+        self.state.set_drone(d, paused=None)
+        if d == X8:
+            self._reopen(self._undelivered(faults=True))
+            self._x8_goes_on(now)
+        else:
+            self._queue_scout(d, now, True)
+        self.state.note(now, f"Restarted: drone {d}")
+
+    def new_mission_problems(self, now: float) -> list[str]:
+        if self.stage in BEFORE_START:
+            return ["the mission has not started yet"]
+        if self.stage not in ("Done", "Finishing", "Emergency"):
+            return ["bring all drones home first, with Return all"]
+        # A lost drone cannot say that it is down. The operator sees it, and the button asks for it
+        if any((self.state.flying(d, now) or self.state.drone(d)["armed"]) and not self.state.drone(d)["lost"] for d in DRONES):
+            return ["wait until all drones are landed and disarmed"]
         return []
+
+    def _on_new_mission(self, event: Event, now: float) -> None:
+        """Everything from the start, with the same area and settings. `plan` has a new mission ID, so the drones forget too."""
+        problems = self.new_mission_problems(now)
+        if problems:
+            self.state.note(now, "Mission not restarted: " + ", ".join(problems))
+            return
+        self._save_report()
+        number = 1 + len(list(self.state.folder.glob("report-*.json")))
+        for name in ("report", "state"):
+            old = self.state.folder / f"{name}.json"
+            if old.exists():
+                write_file(old.with_name(f"{name}-{number}.json"), old.read_text(encoding="utf-8"))
+        self._report = None
+        fresh, old = new_state(), self.state.data
+        for d in DRONES:
+            self.state.cancel(d, *ORDERS, "strip_list", "targets", "kits")
+            forget = ("orders", "refused", "launch", "paused", "lost", "verified", "answered_at", "plan_sent", "plan_held",
+                      "plan_held_at", "list", "list_held", "list_stale")
+            down = {"armed": None} if old["drones"][d]["lost"] else {}
+            fresh["drones"][d] = {**old["drones"][d], **{name: fresh["drones"][d][name] for name in forget}, **down}
+        fresh["x8"]["list_number"] = old["x8"]["list_number"]  # a late message of the last mission must not count as new
+        self.state.data = {**fresh, "stage": "Planned", "plan": event["plan"], "next_id": old["next_id"],
+                           "clock_offset": old["clock_offset"]}
+        self.dispatcher.forget()
+        self.state.note(now, f"New mission with the same plan. The last one is in report-{number}.json")
 
     def _queue_scout(self, d: str, now: float, retrying: bool) -> None:
         self.state.set_drone(d, launch={**new_launch(), "state": "Waiting", "since": now,
@@ -342,6 +496,8 @@ class MissionControl:
         launch = self.state.drone(d)["launch"]["state"]
         if self.stage != "Running":
             return [f"the mission is in stage {self.stage}"]
+        if self.state.drone(d).get("paused"):
+            return ["it is paused"]
         if launch != "NotLaunched" and not (launch is None and d in SCOUTS):
             return ["it does not need a late launch"]
         return self.ready_check(d, now, retrying=retrying)
@@ -369,6 +525,7 @@ class MissionControl:
                     self.state.ensure(d, "land_all", now)
         elif self.stage != "Done":
             self.state.update({"stage": "Emergency", "resume": None, "finish_reason": "land all now"})
+            self._end_pauses()
             self._stop_launches()
             self.state.note(now, "Land all now")
 
@@ -615,7 +772,8 @@ class MissionControl:
         elif armed or r["state"] == "TakingOff":
             if launch["climb_since"] is None:
                 self.state.set_launch(d, climb_since=now)
-            elif now - launch["climb_since"] >= self.state.settings["launch_clear_s"] and self.stage == "Running":
+            elif now - launch["climb_since"] >= self.state.settings["launch_clear_s"] and self.stage == "Running" \
+                    and r["state"] in ("TakingOff", "WaitingToLand"):  # in any other state it refuses to land
                 if self.state.order(d, "land", now):
                     self.state.note(now, f"Drone {d} did not leave the pad, told to land")
                     self._set_launch(d, "Aborting", now)
@@ -673,7 +831,12 @@ class MissionControl:
         """Stop new work. Landings, results and tracking go on."""
         self.state.update({"stage": "Finishing", "resume": None, "finish_reason": reason})
         self.state.note(now, f"Finishing: {reason}")
+        self._end_pauses()
         self._stop_launches()
+
+    def _end_pauses(self) -> None:
+        for d in DRONES:
+            self.state.set_drone(d, paused=None)
 
     def _stop_launches(self) -> None:
         for d in DRONES:
@@ -764,7 +927,8 @@ class MissionControl:
             people.append({
                 "last_failure": p.get("last_failure"),
                 "laptop_detected": self.survivors.latest_answer(p),
-                "id": p["id"], "node": p.get("node"), "status": p["status"], "job": p["job"], "kit": p["kit"], "lat": lat, "lon": lon,
+                "id": p["id"], "node": p.get("node"), "number": p.get("number"), "rejected": p.get("rejected", False),
+                "status": p["status"], "job": p["job"], "kit": p["kit"], "lat": lat, "lon": lon,
                 "position_from_x8": p["exact"], "sightings": len(p["sightings"]), "confidence": p["confidence"],
                 "found_by": p["found_by"], "found_s": p["created_at"] - s["started_at"],
                 "delivered_s": None if p["delivered_at"] is None else p["delivered_at"] - s["started_at"],

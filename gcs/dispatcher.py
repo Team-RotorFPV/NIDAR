@@ -6,7 +6,7 @@ import math
 from functools import cache
 from typing import Any, Sequence
 
-from gcs.mission_state import FLYING, PAD, REFUSED_WAIT_S, X8, MissionState
+from gcs.mission_state import FLYING, PAD, REFUSED_WAIT_S, SCOUTS, X8, MissionState
 from gcs.strip_manager import StripManager
 from gcs.survivors import OPEN_JOBS, Survivors
 from shared.geo import distance
@@ -23,6 +23,8 @@ class Dispatcher:
     def __init__(self, state: MissionState, strips: StripManager, survivors: Survivors):
         self.state, self.strips, self.survivors = state, strips, survivors
         self._seen: Any = None
+        self._shown: Any = None
+        self.shown_route: dict[str, list[str]] = {"now": [], "later": []}  # survivor IDs, for the map
 
     # Deciding
 
@@ -31,11 +33,12 @@ class Dispatcher:
         r, x8, launch = self.state.drone(X8), self.state["x8"], self.state.drone(X8)["launch"]["state"]
         flying = launch in FLYING
         user = self.state["pad"]["user"]
-        if r["lost"] or r["pilot"] or launch in ("NotLaunched", "Aborting", "Unknown", "AssumedFlying"):
+        if r["lost"] or r["pilot"] or r.get("paused") or launch in ("NotLaunched", "Aborting", "Unknown", "AssumedFlying"):
             self._seen = None
             return
-        if not flying and not x8["cleared"]:
+        if not flying and not x8["cleared"] and not self._goes_without_load(now):
             self._seen = None
+            self._go_home(flying)  # cancels a launch without a load that is not needed any more
             return
         busy = r["state"] in ("Delivering", "Landing", "Returning")
         if flying and (busy or (user and user["drone"] == X8 and user["why"] == "Landing")):
@@ -50,6 +53,7 @@ class Dispatcher:
             [(s["id"], s["status"], s["job"], s["tries"], s["x"], s["y"]) for s in self.survivors.all.values()],
             # Battery and time alone can also put someone out of reach
             [s["id"] for s in self.survivors.all.values() if s["job"] in OPEN_JOBS and self.can_reach_and_return(s, now)],
+            self._can_serve_here(now),
         ]
         if seen != self._seen:
             self._seen = seen
@@ -63,18 +67,62 @@ class Dispatcher:
         if kits == 0:
             return self._go_home(flying)
 
-        fresh = [s for s in confirmed if s["tries"] < FULL_TRIES]
-        tried = [s for s in confirmed if s["tries"] >= FULL_TRIES]
-        for group in (fresh, tried):
-            route = self._route([s for s in group if self.can_reach_and_return(s, now)], now)
-            if route:
-                return self._go(route, flying, searching, now)
-        if confirmed or not searching or self.needs_reload(kits, 0) or waited_long:
+        route = self._next_route(searching, kits, now)
+        if route:
+            return self._go(route, flying, searching, now)
+        if self.kits_at_base():
+            back = confirmed or self.needs_reload(kits, 0) or waited_long
+        else:  # nothing to fetch, so it waits in the air for someone it can still reach
+            sent_too_far = any(s["job"] != "Open" for s in confirmed)  # it is on its way to someone who got out of reach
+            back = sent_too_far or not self._can_serve_here(now)
+        if back or not searching:
             return self._go_home(flying)
         if self.state["x8"]["hover_since"] is None and flying:
             self.state.update({"x8": {"hover_since": now}})
         if distance(self.state.position(X8) or PAD, PAD) < self.state.settings["pad_clear_m"]:
             self._go_home(flying)  # it must not hover above the pad
+
+    def _next_route(self, searching: bool, kits: int, now: float) -> list[Survivor]:
+        confirmed = self.survivors.open("Confirmed")
+        groups = [
+            [s for s in confirmed if s["tries"] < FULL_TRIES],
+            [s for s in confirmed if s["tries"] >= FULL_TRIES],
+        ]
+        if not searching:
+            doubtful = self.survivors.open("Doubtful")
+            groups += [
+                [s for s in doubtful if not s.get("rejected")],
+                [s for s in doubtful if s.get("rejected")],
+            ]
+        for group in groups:
+            route = self._route([s for s in group if self.can_reach_and_return(s, now)], kits, now)
+            if route:
+                return route
+        return []
+
+    def show_route(self, now: float) -> None:
+        """The way the X8 flies now or would fly next, and everyone who has to wait for a later trip. Only for the map."""
+        r, x8 = self.state.drone(X8), self.state["x8"]
+        searching = self.strips.searching(now) or any(s["status"] == "New" for s in self.survivors.all.values())
+        kits = self.kits() or min(self.state.settings["kits_per_load"], self.kits_at_base())  # the next load
+        going_home = r["launch"]["state"] in FLYING and (
+            not self.kits() or x8["going_home"] or bool(r.get("paused")) or r["state"] in ("Landing", "Returning", "WaitingToLand"))
+        shown = [
+            going_home, kits, searching, r["launch"]["state"], [t["id"] for t in x8["sent"]],
+            [(s["id"], s["status"], s["job"], s["tries"], s["x"], s["y"]) for s in self.survivors.all.values()],
+            [s["id"] for s in self.survivors.all.values() if s["job"] in OPEN_JOBS and self.can_reach_and_return(s, now)],
+        ]
+        if shown == self._shown:
+            return
+        self._shown = shown
+        route = [] if going_home else self._next_route(searching, kits, now)
+        rest = [s for s in self.survivors.open("Confirmed") if s not in route]
+        at, later = self.survivors.drop_point(route[-1]) if route else PAD, []
+        while rest:  # nearest next, their real order is decided when the X8 can fly there
+            later.append(min(rest, key=lambda s: distance(at, self.survivors.drop_point(s))))
+            rest.remove(later[-1])
+            at = self.survivors.drop_point(later[-1])
+        self.shown_route = {"now": [s["id"] for s in route], "later": [s["id"] for s in later]}
 
     def _go(self, route: list[Survivor], flying: bool, searching: bool, now: float) -> None:
         if flying:
@@ -85,6 +133,24 @@ class Dispatcher:
             found >= self.state.settings["x8_launch_found"] or not searching
         ):
             self.state.set_launch(X8, state="Waiting", since=now)
+            if not self.state["x8"]["cleared"]:
+                self.state.set_launch(X8, countdown=True, retrying=True)
+                self.state.note(now, f"Drone {X8} goes on with the {self.kits()} kits it has")
+
+    def _goes_without_load(self, now: float) -> bool:
+        """The base is empty, or a scout is lost and may come back at any moment, so loading is never safe.
+        Then the X8 uses the kits it still has.
+
+        Not while someone was given the pad, and not with a release that has to be inspected.
+        """
+        user = self.state["pad"]["user"]
+        return (
+            self.state["x8"]["flown"] and self.state.drone(X8)["armed"] is False and self.kits() > 0
+            and (not self.kits_at_base() or any(self.state.drone(d)["lost"] and self.state.flying(d, now) for d in SCOUTS))
+            and not (user and user["why"] == "Loading")
+            and not any(s["job"] == "ReleaseFault" for s in self.survivors.all.values())
+            and any(self.can_reach_and_return(s, now) for s in self.survivors.open("Confirmed"))
+        )
 
     def _go_home(self, flying: bool) -> None:
         if flying:
@@ -92,6 +158,12 @@ class Dispatcher:
             self._forget_targets()
         elif self.state.drone(X8)["launch"]["state"] == "Waiting":
             self.state.set_launch(X8, state=None, countdown_until=None)
+
+    def forget(self) -> None:
+        """Before a pause and after it: no targets, and think again."""
+        self._seen = None
+        self.state.update({"x8": {"going_home": False, "hover_since": None}})
+        self._forget_targets()
 
     def _forget_targets(self) -> None:
         self.state.update({"x8": {"sent": []}})
@@ -159,18 +231,20 @@ class Dispatcher:
         """Change the target the X8 is flying to only if the whole route gets enough shorter."""
         return old - new > self.state.settings["switch_saving_m"]
 
-    def _route(self, survivors: list[Survivor], now: float) -> list[Survivor]:
-        start = self.state.position(X8) or PAD
-        length, route = self.best_route(start, survivors, self.kits())
-        current = self._current(survivors)
-        if route and current and route[0]["id"] != current["id"]:
-            kept_length, kept = self.best_route(start, survivors, self.kits(), first=current)
-            if kept and len(kept) == len(route) and not self.should_switch(kept_length, length):
-                route = kept
-        # Every stop has to fit in the battery and the time left, also as part of the whole route
-        while route and not self._fits(start, route, now):
-            route = route[:-1]
-        return route
+    def _route(self, survivors: list[Survivor], kits: int, now: float) -> list[Survivor]:
+        """The shortest way past as many of them as the kits, the battery and the time left allow."""
+        start, current = self.state.position(X8) or PAD, self._current(survivors)
+        # Fewer stops are planned from the start. The first part of a longer way may lead far away for one person
+        for count in range(min(kits, len(survivors)), 0, -1):
+            length, route = self.best_route(start, survivors, count)
+            if route and current and route[0]["id"] != current["id"]:
+                kept_length, kept = self.best_route(start, survivors, count, first=current)
+                if kept and len(kept) == len(route) and not self.should_switch(kept_length, length) \
+                        and self._fits(start, kept, now, kits):
+                    return kept
+            if route and self._fits(start, route, now, kits):
+                return route
+        return []
 
     def _current(self, survivors: list[Survivor]) -> Survivor | None:
         """The first one on the newest list. The X8 may not have turned to it yet."""
@@ -184,6 +258,11 @@ class Dispatcher:
         return self._fits(self.state.position(X8) or PAD, [target], now) and self.state.is_safe(
             [self.survivors.drop_point(target), self.state.waiting_point(X8)]
         )
+
+    def _can_serve_here(self, now: float) -> bool:
+        """Battery and time for one more person right below the X8, and the way home."""
+        at = self.state.position(X8) or PAD
+        return self._fits(at, [{"x": at[0], "y": at[1]}], now)
 
     def _fits(self, start: Sequence[float], route: list[Survivor], now: float, kits: int | None = None) -> bool:
         m, r = self.state.settings, self.state.drone(X8)
@@ -261,7 +340,7 @@ class Dispatcher:
             self.state.note(now, f"The X8 reported {result} for an unknown survivor {event['survivor']}")
             return
         if result == "delivered":
-            self._delivered(s, now, event.get("kits_left"))
+            self._delivered(s, now)
             if event.get("x") is not None and event.get("y") is not None:
                 self.survivors.set_final_position(s["id"], [event["x"], event["y"]])
         elif s["job"] == "Delivered":
@@ -292,12 +371,13 @@ class Dispatcher:
         self.state.update({"x8": {"sent": [t for t in self.state["x8"]["sent"] if t["id"] != s["id"]]}})
         self.state.note(now, f"{self.survivors.label(s)}: {result.replace('_', ' ')}")
 
-    def _delivered(self, s: Survivor, now: float, kits_left: int | None = None) -> None:
+    def _delivered(self, s: Survivor, now: float) -> None:
         if s["kit"]:
             return
+        if s["status"] != "Confirmed":
+            self.survivors.set_status(s["id"], "Confirmed")
         self.survivors.set_job(s["id"], "Delivered", kit=True, delivered_at=s["delivered_at"] or now)
-        left = max((self.state["x8"]["kits"] or 0) - 1, 0)
-        self.state.update({"x8": {"kits": left if kits_left is None else min(left, kits_left)}})
+        self.state.update({"x8": {"kits": max((self.state["x8"]["kits"] or 0) - 1, 0)}})
 
     def restore(self, event: dict[str, Any], now: float) -> None:
         """Full state of the X8: settles every survivor whose result is unknown.
@@ -320,7 +400,7 @@ class Dispatcher:
 
     def needs_loading(self, now: float) -> bool:
         """The X8 is on the pad after a flight, and new kits would help someone."""
-        if self.state["x8"]["cleared"] or self.state.drone(X8)["launch"]["state"] is not None:
+        if self.state["x8"]["cleared"] or self.state.drone(X8)["launch"]["state"] is not None or not self.kits_at_base():
             return False
         if self.state.drone(X8)["armed"] is not False:
             return False
@@ -330,11 +410,13 @@ class Dispatcher:
         # A reload may still be awaiting its acknowledgement. Those kits are
         # reserved on the spool but unavailable to dispatch until confirmed.
         full = self.state.settings.get("kit_stock", 10) - self.survivors.delivered()
-        if full == 0:
+        if full <= 0:
             return False
         waiting = self.survivors.open("Confirmed")
         if self.strips.searching(now):  # someone may still be found, as near as the pad
             waiting = waiting + [{"x": PAD[0], "y": PAD[1]}]
+        elif not any(s["status"] == "New" for s in self.survivors.all.values()):
+            waiting = waiting + self.survivors.open("Doubtful")
         home = self.state.waiting_point(X8)
         return any(
             self._fits(PAD, [s], now, full) and self.state.is_safe([PAD, self.survivors.drop_point(s), home])
@@ -370,7 +452,21 @@ class Dispatcher:
         survivors = self.survivors
         if any(s["status"] == "New" or s["job"] in ("Active", "Unknown") for s in survivors.all.values()):
             return False
-        if not survivors.open("Confirmed"):
+        confirmed = survivors.open("Confirmed")
+        doubtful = survivors.open("Doubtful")
+        if not confirmed and not doubtful:
             return True
-        landed = self.state.drone(X8)["launch"]["state"] is None and self.state.drone(X8)["armed"] is False
+        r = self.state.drone(X8)
+        launch = r["launch"]["state"]
+        landed = launch is None and r["armed"] is False
+        if not confirmed:
+            # Keep Doubtful-only missions ending whenever the X8 cannot serve them.
+            stock_left = self.state.settings.get("kit_stock", 10) - survivors.delivered()
+            aboard = self.state["x8"]["kits"] if self.state["x8"]["kits"] is not None else r["kits"]
+            if launch == "NotLaunched" or r["heard_at"] is None or r["battery"] is None or stock_left <= 0:
+                return True
+            if landed and self.state["x8"]["cleared"] and not aboard:
+                return True
+            if self.strips.searching(now):
+                return False
         return landed and not self._useful_with_full_load(now)

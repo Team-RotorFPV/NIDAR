@@ -44,3 +44,16 @@ Render static preview PNGs (no flight, no aircraft):
 - `generate.py` samples 10 survivor poses `(x, y, yaw_radians)` via independent uniform rejection sampling (`secrets.SystemRandom()` by default; optional `--seed` for replay), rejecting only the reserved staging zone, physical obstacle footprints, and `< 2.0 m` physical body overlap.
 - Ground truth is written separately to `sim/world/ground_truth.json` and must **never** be read by `drone/` or `gcs/`.
 - If `sim/world/staging.py` exists, `generate.py` calls `staging.add_staging(world, people)` where `world` is the `xml.etree.ElementTree.Element` `<world>` node and `people` is the list of 10 `(x, y, yaw_radians)` tuples.
+
+## The limit-test world
+
+    python -m sim.world.hard
+
+writes `hard.sdf`, `hard_truth.json` and `hard_assets/` (not in git, about 40 s). `sim\start.ps1 -Hard` does it the first time. Delete
+`hard_truth.json` after a change in `hard.py`.
+
+It is the normal field a day after a cyclone: a flood channel, mud, a hamlet with collapsed houses, an orchard, crops, fallen trees,
+washed-away cars, low evening sun. The ten survivors wear dull clothes instead of magenta. Each one is hard in its own way
+(`SURVIVORS` in `hard.py`). Decoys look like people from above: clothes laid out to dry, scarecrows, cows, goats, tarpaulins.
+Water, mud, tracks and long shadows are painted into the ground pictures, so they cost no rendering time. The ground stays level, because the
+drones measure height from the launch point. Nothing in this world moves.

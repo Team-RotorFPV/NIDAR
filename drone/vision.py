@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 import queue
 import time
 from typing import Any
@@ -14,25 +15,34 @@ from drone.wifi_sender import encode_jpeg
 
 VALID_JOBS = ("idle", "takeoff_pics", "detect", "centre", "landing")
 IDLE_POLL_S = 0.01
-CENTRE_IMGSZ = 256  # stride-32 aligned (264-275 ms on UNO Q); keeps boxes in original image coordinates
+CENTRE_IMGSZ = 256  # longest side, 256 x 160 for our camera (133 ms on UNO Q with the ncnn model of that size)
+
+
+def frame_size_ok(frame_size: tuple[int, int] | list[int] | None, camera_cfg: dict[str, Any]) -> bool:
+    """True when frame size is omitted or matches camera_cfg width x height."""
+    return frame_size is None or (int(frame_size[0]), int(frame_size[1])) == (
+        camera_cfg["width"],
+        camera_cfg["height"],
+    )
 
 
 def _centre_people(frame: Any, model: Any, confidence: float, imgsz: int, height: float) -> list[dict[str, Any]]:
     """Keep near-ground bodies at aerial scale and map boxes back to the camera."""
-    if not 0 < height < 16:
-        return find_people(frame, model, min_confidence=confidence, imgsz=imgsz)
-    import cv2
-
     h, w = frame.shape[:2]
-    scale = imgsz / max(h, w) * height / 16
-    rw, rh = max(1, round(w * scale)), max(1, round(h * scale))
+    # An ncnn model has one fixed input size, so ask for exactly that. A .pt model takes any size.
     bw = 32 * math.ceil(imgsz * w / max(h, w) / 32)
     bh = 32 * math.ceil(imgsz * h / max(h, w) / 32)
+    if not 0 < height < 16:
+        return find_people(frame, model, min_confidence=confidence, imgsz=(bh, bw))
+    import cv2
+
+    scale = imgsz / max(h, w) * height / 16
+    rw, rh = max(1, round(w * scale)), max(1, round(h * scale))
     left, top = (bw - rw) // 2, (bh - rh) // 2
     small = cv2.resize(frame, (rw, rh), interpolation=cv2.INTER_AREA)
     padded = cv2.copyMakeBorder(small, top, bh-rh-top, left, bw-rw-left, cv2.BORDER_CONSTANT, value=(114, 114, 114))
     people = []
-    for det in find_people(padded, model, min_confidence=confidence, imgsz=imgsz):
+    for det in find_people(padded, model, min_confidence=confidence, imgsz=(bh, bw)):
         if not (left <= det["px"] < left + rw and top <= det["py"] < top + rh):
             continue
         x1, y1, x2, y2 = det["box"]
@@ -54,6 +64,10 @@ def run_vision(
     load_model_fn: Any = load_detector,
 ) -> None:
     """Process entry point. Control repeats the active job every second so restarts recover automatically."""
+    # ncnn ignores OMP_NUM_THREADS and used all four cores, which can brown out a Pi 5 on a 3 A supply.
+    cores = int(os.environ.get("OMP_NUM_THREADS", 0))
+    if cores and hasattr(os, "sched_setaffinity"):  # Linux only
+        os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[-cores:])
     cam = Camera(source=source, width=camera_cfg["width"], height=camera_cfg["height"])
     cam.start()
     model = load_model_fn(model_path) if model_path else None
@@ -84,11 +98,14 @@ def run_vision(
 
             now = time.monotonic()
             frame_item = cam.newest_image()
+            frame_ok = frame_item is not None and frame_size_ok(
+                (frame_item[1].shape[1], frame_item[1].shape[0]), camera_cfg
+            )
             if now - last_health >= 0.5:
                 last_health = now
                 results.put({
                     "type": "health",
-                    "camera": cam.ok and frame_item is not None,
+                    "camera": cam.ok and frame_ok,
                     "vision": model is not None,
                     "job": job,
                 })
@@ -99,7 +116,7 @@ def run_vision(
             ts, frame = frame_item
             last_frame = ts
             # Run detection before video JPEG encoding so encoding never eats into frame freshness.
-            if job == "takeoff_pics":
+            if job == "takeoff_pics" and frame_ok:
                 gallery.save_takeoff_pictures(float(last_meta.get("height_m", 0.0)), frame)
             elif job in ("detect", "centre") and model is not None:
                 imgsz = int(last_meta.get("imgsz", CENTRE_IMGSZ)) if job == "centre" else last_meta.get("imgsz")
@@ -120,7 +137,7 @@ def run_vision(
                     "frame_size": (int(w), int(h)),
                     "jpeg": encode_jpeg(frame, quality=85) if job == "detect" and dets else None,
                 })
-            elif job == "landing":
+            elif job == "landing" and frame_ok:
                 height = float(last_meta.get("height_m", 0.0))
                 offset = guide_landing(frame, height, gallery)
                 if offset is not None:

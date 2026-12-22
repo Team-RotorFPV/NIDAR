@@ -23,8 +23,8 @@ export function useGcs() {
       }
       const numbers = legacy.current.numbers;
       for (const [id, s] of Object.entries(state.survivors)) {
-        if (s.status !== 'Confirmed' && !s.kit) {
-          delete state.survivors[id];
+        if (!isConfirmed(s)) {
+          delete s.node;
           continue;
         }
         if (!numbers.has(id)) numbers.set(id, s.node ?? numbers.size + 1);
@@ -127,6 +127,20 @@ export const lastFailure = (s) => ({
   release_failed: 'Kit release failed',
 })[s.last_failure];
 
+export const isConfirmed = (s) => s.status === 'Confirmed' || Boolean(s.kit);
+export const survivorLabel = (s) => {
+  if (isConfirmed(s) && s.node) return `Node ${s.node}`;
+  return s.number ? `${s.rejected ? 'Rejected' : 'Unconfirmed'} node ${s.number}` : 'New node';
+};
+
+/** "3 confirmed · 2 rejected · 1 unconfirmed", without the zeros. */
+export function survivorCounts(survivors) {
+  const others = survivors.filter((s) => !isConfirmed(s));
+  const rejected = others.filter((s) => s.rejected).length;
+  return [[survivors.length - others.length, 'confirmed'], [rejected, 'rejected'], [others.length - rejected, 'unconfirmed']]
+    .filter(([n]) => n).map(([n, word]) => `${n} ${word}`).join(' · ');
+}
+
 /** How sure we are and where the kit is, in words. */
 export function survivorText(s, startedAt) {
   if (s.kit) return `Kit delivered ${minutes(s.delivered_at - startedAt)}`;
@@ -137,7 +151,8 @@ export function survivorText(s, startedAt) {
   if (s.job === 'NotFound') return 'X8 found nobody here';
   if (lastFailure(s)) return lastFailure(s) + '. Waiting for retry';
   if (s.status === 'New') return 'Checking the picture';
-  if (s.status === 'Doubtful') return 'Target unconfirmed. No X8 dispatch.';
+  if (s.rejected) return 'The laptop sees no person. The X8 looks here last.';
+  if (s.status === 'Doubtful') return 'The laptop could not check it. The X8 looks here last.';
   return 'Waiting for a kit';
 }
 

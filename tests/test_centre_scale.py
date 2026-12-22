@@ -9,7 +9,7 @@ def test_centre_remaps_pixels_and_excludes_padding(monkeypatch, height):
     frame = np.zeros((720, 1280, 3), np.uint8)
 
     def detect(image, *args, **kwargs):
-        assert image.shape == (160, 256, 3)
+        assert image.shape == (160, 256, 3) and kwargs["imgsz"] == (160, 256)  # the size of the ncnn model
         rows, cols = np.where(image[:, :, 0] == 0)
         x = cols.min() + (cols.max() - cols.min() + 1) * 0.75
         y = rows.min() + (rows.max() - rows.min() + 1) * 0.25

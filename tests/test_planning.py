@@ -24,7 +24,6 @@ from gcs.planner import (
     recompute_checksum,
     safe_route,
     setup_data,
-    split_sectors,
 )
 from shared.geo import distance, is_inside, to_gps, to_metres
 from shared.settings import load_mission_bundle, load_settings
@@ -288,8 +287,8 @@ def test_unsafe_and_open_inputs_rejected():
     ]
     with pytest.raises(ValueError):
         make_geofence(narrow, margin_m=3.0)
-    with pytest.raises(ValueError):
-        split_sectors([[10, 10], [100, 10], [100, 100], [10, 100], [10, 10]], pad=(0, 0))
+    with pytest.raises(ValueError, match="Pad is not inside the boundary"):
+        make_plan([[10, 10], [100, 10], [100, 100], [10, 100], [10, 10]], ORIGIN, settings, drones)
     # Waiting points must never shrink below 15 m (max radius inside [-10, 10] square is ~14.1 m)
     small_fence = [[-10, -10], [10, -10], [10, 10], [-10, 10], [-10, -10]]
     with pytest.raises(ValueError, match="15"):

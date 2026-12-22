@@ -44,7 +44,7 @@ So faster deliveries remove the need for a battery swap, unless a scout is missi
 
 | Level | Scouts | X8 | Who acts | What happens |
 |---|---|---|---|---|
-| Early return | 20% + way home + 2 min of waiting + landing | 20% + way home + 30 s of waiting + landing | Our software | Goes to the waiting point and lands in turn |
+| Early return | 20% + way home + 2 min of waiting + landing | 20% + way home + 60 s of waiting + landing | Our software | Goes to the waiting point and lands in turn |
 | Low | 20% (4,000 mAh) | 20% (6,000 mAh) | Pixhawk | Returns and lands at once |
 | Critical | 10% (2,000 mAh) | 10% (3,000 mAh) | Pixhawk | Lands where it is |
 
@@ -65,8 +65,9 @@ The Pixhawk also uses the voltages in the reports as a backup: 19.5 V low, 18.0 
 | `BATT_LOW_VOLT` / `BATT_CRT_VOLT` | 19.5 / 18.0 | 19.5 / 18.0 | 19.5 / 18.0 | Backup |
 | `BATT_FS_LOW_ACT` / `BATT_FS_CRT_ACT` | 2 / 1 | 2 / 1 | 2 / 1 | Return / land |
 | `FENCE_ACTION` | 1 | 1 | 1 | Return |
-| `PLND_ENABLED`, `PLND_TYPE` | 1, 1 | 1, 1 | 1, 1 | Landing corrections from the Pi |
-| `PLND_STRICT`, `PLND_RET_MAX` | 1, 2 | 1, 2 | 1, 2 | The Pixhawk retries twice, then lands normally |
+| `PLND_ENABLED`, `PLND_TYPE` | 1, 1 | 1, 1 | 1, 1 | Landing corrections from the Pi (checked at upload) |
+| `PLND_STRICT`, `PLND_RET_MAX` | 1, 2 | 1, 2 | 1, 2 | The Pixhawk retries twice, then lands normally (checked at upload) |
+| `WPNAV_SPEED` | not checked | not checked | `speed_mps` × 100 (800 at 8 m/s) | Written from the plan at upload on the X8 (alias `WP_SPD` in m/s), then checked. The only setting that the GCS writes |
 | `MOT_SPIN_MAX` | 0.90 | 0.90 | default | Keeps the current inside the ESC and motor limits |
 | `MOT_THST_HOVER`, starting value | 0.48 | 0.55 | 0.60 | Learned in flight |
 | `MOT_BAT_VOLT_MAX` / `MIN` | 25.2 / 18.0 | 25.2 / 18.0 | 25.2 / 18.0 | Steady thrust as the battery drains |

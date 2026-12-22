@@ -21,11 +21,11 @@ from gcs.mavlink_link import (
     upload_fence,
     upload_mission,
     verify,
+    write_carrier_speed,
 )
 from gcs.mission_planner_bridge import MissionPlannerBridge
 from gcs.mission_state import new_drone
 from gcs.planner import make_plan
-from shared.geo import to_gps
 from shared.settings import load_mission_bundle
 
 ORIGIN = [12.9716, 79.1586]
@@ -88,6 +88,7 @@ class FakeArduPilotPeer:
         self._upload_buf: dict[int, list[dict[str, Any]]] = {}
         self._upload_expected_count: dict[int, int] = {}
         self.received_gcs_msgs: list[Any] = []
+        self.refuse_params: set[str] = set()
 
     def send_heartbeat(self, sysid: int | None = None, compid: int | None = None, armed: bool | None = None) -> None:
         sid = self.sysid if sysid is None else sysid
@@ -185,6 +186,9 @@ class FakeArduPilotPeer:
                 it["param1"], it["param2"], it["param3"], it["param4"], it["x"], it["y"], it["z"],
                 mission_type=mt,
             )
+        elif mtype == "PARAM_SET":
+            if msg.param_id in self.params and msg.param_id not in self.refuse_params:
+                self.params[msg.param_id] = float(msg.param_value)
         elif mtype == "PARAM_REQUEST_READ":
             pid = msg.param_id.decode("ascii", errors="replace") if isinstance(msg.param_id, bytes) else msg.param_id
             pid = pid.rstrip("\x00")
@@ -239,15 +243,23 @@ def _params_for_drone(drone_cfg: dict[str, Any], mission_cfg: dict[str, Any], *,
         "FENCE_ENABLE": 1.0,
         "FENCE_TYPE": 7.0,  # alt + circle + polygon (bit 2 = 4)
         "FENCE_ACTION": 1.0,
+        "PLND_ENABLED": 1.0,
+        "PLND_TYPE": 1.0,
+        "PLND_STRICT": 1.0,
+        "PLND_RET_MAX": 2.0,
     }
     if legacy_aliases:
         p["SYSID_THISMAV"] = float(sysid)
         p["SYSID_MYGCS"] = 250.0
         p["RTL_ALT_M"] = float(drone_cfg["height_m"])
+        if drone_cfg["role"] == "carrier":
+            p["WP_SPD"] = float(drone_cfg["speed_mps"])
     else:
         p["MAV_SYSID"] = float(sysid)
         p["MAV_GCS_SYSID"] = 250.0
         p["RTL_ALT"] = float(drone_cfg["height_m"]) * 100.0
+        if drone_cfg["role"] == "carrier":
+            p["WPNAV_SPEED"] = float(drone_cfg["speed_mps"]) * 100.0
     if drone_cfg["role"] == "scout":
         p["AUTO_OPTIONS"] = 3.0
     return p
@@ -357,6 +369,83 @@ def test_check_settings_fence_bits_timeout_aliases_and_explicit_pi_sysid():
     res_bad = check_settings(link_bad, drones["1"], settings, pi_sysid=250)
     assert not res_bad
     assert {"FENCE_TYPE", "FS_GCS_TIMEOUT", "RTL_ALT"} <= set(res_bad.mismatches.keys())
+
+
+def test_check_settings_landing_and_carrier_speed():
+    settings, drones = load_mission_bundle()
+    landing = {"PLND_ENABLED": 0.0, "PLND_TYPE": 2.0, "PLND_STRICT": 0.0, "PLND_RET_MAX": 4.0}
+    for key, sysid in (("1", 1), ("3", 3)):
+        base = _params_for_drone(drones[key], settings)
+        for name, wrong in landing.items():
+            p_miss = {k: v for k, v in base.items() if k != name}
+            res_miss = check_settings(connect(FakeConn(FakeArduPilotPeer(sysid=sysid, params=p_miss)), target_system=sysid),
+                                      drones[key], settings, pi_sysid=250, timeout=0.05)
+            assert not res_miss and name in res_miss.missing
+            p_bad = dict(base, **{name: wrong})
+            res_bad = check_settings(connect(FakeConn(FakeArduPilotPeer(sysid=sysid, params=p_bad)), target_system=sysid),
+                                     drones[key], settings, pi_sysid=250, timeout=0.05)
+            assert not res_bad and name in res_bad.mismatches
+
+    # Scout does not check WPNAV_SPEED / WP_SPD
+    p1_with_speed = dict(_params_for_drone(drones["1"], settings), WPNAV_SPEED=500.0)
+    res1 = check_settings(connect(FakeConn(FakeArduPilotPeer(sysid=1, params=p1_with_speed)), target_system=1),
+                          drones["1"], settings, pi_sysid=250, timeout=0.05)
+    assert res1, f"mismatches={res1.mismatches}, missing={res1.missing}"
+
+    # Carrier requires WPNAV_SPEED (cm/s) or ArduCopter 4.7 WP_SPD (m/s) matching speed_mps
+    p3 = _params_for_drone(drones["3"], settings)
+    p3_no_speed = {k: v for k, v in p3.items() if k != "WPNAV_SPEED"}
+    res_miss = check_settings(connect(FakeConn(FakeArduPilotPeer(sysid=3, params=p3_no_speed)), target_system=3),
+                              drones["3"], settings, pi_sysid=250, timeout=0.05)
+    assert not res_miss and "WPNAV_SPEED" in res_miss.missing
+
+    for bad_val in (8.0, 900.0):
+        res_bad = check_settings(
+            connect(FakeConn(FakeArduPilotPeer(sysid=3, params=dict(p3, WPNAV_SPEED=bad_val))), target_system=3),
+            drones["3"], settings, pi_sysid=250, timeout=0.05,
+        )
+        assert not res_bad and "WPNAV_SPEED" in res_bad.mismatches
+
+    p3_alias = _params_for_drone(drones["3"], settings, legacy_aliases=True)
+    res_alias = check_settings(connect(FakeConn(FakeArduPilotPeer(sysid=3, params=p3_alias)), target_system=3),
+                               drones["3"], settings, pi_sysid=250, timeout=0.05)
+    assert res_alias, f"mismatches={res_alias.mismatches}, missing={res_alias.missing}"
+    for bad_val in (9.0, 800.0):
+        res_bad = check_settings(
+            connect(FakeConn(FakeArduPilotPeer(sysid=3, params=dict(p3_alias, WP_SPD=bad_val))), target_system=3),
+            drones["3"], settings, pi_sysid=250, timeout=0.05,
+        )
+        assert not res_bad and "WP_SPD" in res_bad.mismatches
+
+
+def test_carrier_speed_is_written_from_the_plan():
+    settings, drones = load_mission_bundle()
+    cfg = dict(drones["3"], speed_mps=10)
+
+    def run(peer):
+        link = connect(FakeConn(peer), target_system=3)
+        peer.send_heartbeat()
+        read_status(link)
+        write_carrier_speed(link, cfg["speed_mps"])
+        return check_settings(link, cfg, settings, pi_sysid=250, timeout=0.05)
+
+    for old_names, name, value in ((False, "WPNAV_SPEED", 1000.0), (True, "WP_SPD", 10.0)):
+        before = _params_for_drone(drones["3"], settings, legacy_aliases=old_names)
+        peer = FakeArduPilotPeer(sysid=3, params=before)
+        assert run(peer)
+        assert peer.params == {**before, name: value}  # nothing else is touched
+
+    # A Pixhawk that does not take the value still fails the check
+    peer = FakeArduPilotPeer(sysid=3, params=_params_for_drone(drones["3"], settings))
+    peer.refuse_params.add("WPNAV_SPEED")
+    result = run(peer)
+    assert not result and "WPNAV_SPEED" in result.mismatches
+
+    # Never while armed
+    peer = FakeArduPilotPeer(sysid=3, params=_params_for_drone(drones["3"], settings), armed=True)
+    with pytest.raises(RuntimeError, match="armed"):
+        run(peer)
+    assert peer.params["WPNAV_SPEED"] == 800.0
 
 
 def _bridge_messages(bridge: MissionPlannerBridge, frames: list[bytes], **status: Any) -> dict[str, Any]:

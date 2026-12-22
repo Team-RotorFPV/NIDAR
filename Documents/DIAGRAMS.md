@@ -71,7 +71,7 @@ flowchart TD
 flowchart TD
   A[KML boundary] --> B[check_boundary]
   B --> C[make_geofence]
-  B --> D[split_sectors]
+  B --> D[Split into two equal sectors]
   D --> E[make_strips, 19 m apart]
   E --> F[check every path is inside the fence]
   F --> M[strips_to_mission: all strips of both sectors]
@@ -232,7 +232,7 @@ stateDiagram-v2
   Removing --> Waiting: scout landed or lost
   Flying --> Waiting: scout landed or lost
   Done --> [*]
-  NotCovered --> [*]
+  NotCovered --> Waiting: operator retries
 ```
 
 A strip belongs to nobody until its scout is flying. So the strips of a scout that never launches are free from the start. A strip in Removing stays there until the scout's own status settles it. Silence never moves it.
@@ -244,10 +244,10 @@ Two separate things are stored: how sure we are, and where the kit is.
 ```mermaid
 stateDiagram-v2
   [*] --> New
-  New --> Confirmed: laptop sees a person, or no picture after 3 s
-  New --> Doubtful: laptop sees nobody
+  New --> Confirmed: laptop sees a person
+  New --> Doubtful: laptop sees nobody, no picture after 3 s, model failed/absent, or timed out
   Confirmed --> Doubtful: late picture shows nobody
-  Doubtful --> Confirmed: seen again and laptop agrees
+  Doubtful --> Confirmed: seen again and laptop agrees, or X8 delivers a kit
 ```
 
 ```mermaid
@@ -305,18 +305,18 @@ Live video is sent in every state.
 
 ### 2.9 Interrupts, in every flying state
 
-Highest first. One function, `choose_action()`, uses this table. A higher one always wins.
+Highest first. A higher one always wins.
 
 | # | Interrupt | Who acts | What happens | During a kit drop |
 |---|---|---|---|---|
-| 1 | Safety pilot takes over (Loiter, AltHold or Stabilize) | Pilot | Pi sends no flight or drop orders until the drone has landed and disarmed | Stops the drop |
+| 1 | Safety pilot takes over (any mode other than Auto, Guided, RTL, Land or Smart RTL while armed) | Pilot | Pi sends no flight or drop orders until the drone has landed and disarmed | Stops the drop |
 | 2 | Land all now | Drone program | Lands where it is | Stops the drop |
 | 3 | Battery critical | Pixhawk | Lands where it is | Stops the drop |
 | 4 | Battery low, or fence touched | Pixhawk | Returns and lands at once | Stops the drop |
 | 5 | Pi heartbeat lost for 5 s | Pixhawk | Returns and lands at once | Stops the drop |
 | 6 | Return all | Drone program | Goes to its waiting point | Finishes only if the kit is being released |
 | 7 | Early battery return | Drone program | Goes to its waiting point | Finishes the delivery first |
-| 8 | Both links lost for 30 s | Drone program | Goes to its waiting point, lands in its own minute | Finishes the delivery first |
+| 8 | Both links lost for 30 s | Drone program | Goes to its waiting point, lands in its own minute (waits if no GPS time yet) | Finishes the delivery first |
 | 9 | Time limit near | GCS | Same as Return all | Finishes the delivery first |
 
 A drone below 10 m that is already landing keeps landing, except for 1 and 2.
@@ -354,7 +354,7 @@ flowchart TD
   D -- No --> F{Allowed in this state?}
   F -- No --> G[Answer refused, with the reason]
   F -- Yes --> H[Confirm and store the order]
-  E --> I[choose_action with table 2.9]
+  E --> I[Pick highest interrupt, table 2.9]
   G --> I
   H --> I
   I --> J[Do one step of that action]
@@ -381,9 +381,9 @@ flowchart TD
   G --> H{Saves enough to switch?}
   H -- Yes --> S[Send new targets]
   H -- No --> Z2[Change nothing]
-  F -- No --> I{Anyone waiting but out of reach?}
+  F -- No --> I{Confirmed ones out of reach?}
   I -- Yes --> RL3[Return and reload]
-  I -- No --> J{Scouts finished?}
+  I -- No --> J{Scouts finished and no New survivor?}
   J -- Yes --> K{Doubtful ones within reach?}
   K -- Yes --> S2[Send new targets]
   K -- No --> R2[Return and land]
@@ -552,10 +552,10 @@ sequenceDiagram
 | Only Wi-Fi lost | Both sides | Mission continues over LoRa. Pictures are kept and sent later |
 | Only LoRa lost | Both sides | Mission continues over Wi-Fi. The screen shows a warning |
 | Both links lost, short | Both sides | Messages repeat until confirmed |
-| Both links lost for 30 s | Drone and GCS | Drone goes to its waiting point and lands in its own minute. GCS keeps that minute free and gives its strips away |
+| Both links lost for 30 s | Drone and GCS | Drone goes to its waiting point and lands in its own minute (keeps waiting if no GPS time yet). GCS keeps that minute free and gives its strips away |
 | GCS program crashes | Small starter program | Restarts it at once. Recovering asks every drone for its full state |
 | Laptop dies | Drones | Same as both links lost for 30 s |
-| Vision crashes | Control process | Restarted and given its job again. Ground it missed counts as not covered |
+| Vision crashes or hangs | Control process | Restarted after exit, 10 s without a health message, or 90 s without the first one, and given its job again. Ground it missed counts as not covered |
 | Control process or Pi crashes | Pixhawk | Returns home after 5 s without a heartbeat. If the Pi comes back in the air, it goes to its waiting point and can work again |
 | Early battery level | Drone program | Goes home while it can still wait for its turn |
 | Low battery or fence touched | Pixhawk | Returns and lands at once. Pad is Blocked, others hold |
@@ -566,8 +566,9 @@ sequenceDiagram
 
 ## 6. Landing without any link
 
-- Each drone owns one minute in every three, by GPS time: the X8 when the minute divides by 3, then the 9-inch, then the 7-inch.
-- It starts its landing only in the first 10 s of its own minute. Landing takes 40 to 46 s by calculation, so it ends before the next minute.
+- Each drone owns one minute in every three, by GPS time read from the Pixhawk's `SYSTEM_TIME` message (not the Pi's own clock): the X8 when the minute divides by 3, then the 9-inch, then the 7-inch.
+- Without GPS time yet, a drone is not Ready (`"no GPS"`), and in the air with both links lost it keeps waiting.
+- It starts its landing only in the first 10 s of its own minute. Landing takes 40 to 46 s by calculation, so it ends before the next minute. The X8 keeps reserve for 60 s of waiting (`x8_wait_allowance_s`). Its slot can be up to 170 s away. Then the Pixhawk lands it before its turn, on its low battery setting (20%).
 - It does not retry the picture match, because a retry would run into the next drone's minute.
 - GPS time is the same on every drone, so nothing has to be agreed first.
 - The GCS knows these minutes too, and keeps a lost drone's minute free for the others.

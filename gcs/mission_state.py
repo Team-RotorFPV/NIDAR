@@ -69,6 +69,8 @@ def new_drone() -> dict[str, Any]:
         # Contact
         "links": {}, "video_at": None, "heard_at": None, "contact_at": None, "status_at": None,
         "lost": False, "answered_at": None,
+        # By the operator: None, "hover" at its waiting point, or "land". Kept until Resume
+        "paused": None,
         # Requested
         "orders": {}, "refused": {}, "launch": new_launch(),
         # Strip list: what was sent, and what the scout said it holds

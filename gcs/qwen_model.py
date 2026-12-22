@@ -1,7 +1,7 @@
 """The laptop's picture check with Qwen, a vision language model run locally by Ollama.
 
-It takes the place of the bigger YOLO model and answers the same way: is there a person in this picture,
-and how sure. It also gives a box for each person. Ollama has to run on this laptop with the model pulled
+It takes the place of the bigger YOLO model and answers one question: is there a person at the reported spot
+in this picture. Ollama has to run on this laptop with the model pulled
 (`ollama pull qwen3.6:35b-a3b`); nothing goes to the internet.
 """
 
@@ -10,7 +10,6 @@ from __future__ import annotations
 import base64
 import json
 import os
-import re
 import urllib.error
 import urllib.request
 from typing import Any, Callable
@@ -18,15 +17,6 @@ from typing import Any, Callable
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 LOAD_S = 900.0  # the first answer loads the whole model into memory
 ANSWER_S = 15.0
-
-PROMPT = (
-    "This photo was taken straight down from a drone about 30 m above a field, during a search and rescue mission. "
-    "Is there a human being anywhere in it: a real person or a human-shaped rescue dummy, standing, sitting or lying? "
-    "Bushes, shrubs, rocks, shadows, drones, chairs, boxes, cones and other objects are not people. "
-    'Reply with JSON only, exactly in this form: {"person": true, "confidence": 0.9, "boxes": [[x1, y1, x2, y2]]}. '
-    "confidence is how sure you are that a person is there, from 0 to 1. Give one box per person. "
-    'If there is nobody, reply {"person": false, "confidence": 0.9, "boxes": []}.'
-)
 
 TARGET_PROMPT = (
     "Look at the object in the center. Is there a person wearing a "
@@ -50,28 +40,8 @@ def get(url: str, timeout: float) -> dict[str, Any]:
         return json.load(reply)
 
 
-def read_answer(text: str, width: int, height: int) -> dict[str, Any]:
-    """The model's reply to {person, confidence, boxes in pixels}. ValueError if it is not that, never "nobody"."""
-    found = re.search(r"\{.*\}", text, re.DOTALL)
-    try:
-        answer = json.loads(found.group(0)) if found else None
-    except json.JSONDecodeError:
-        answer = None
-    if not isinstance(answer, dict) or not isinstance(answer.get("person"), bool):
-        raise ValueError(f"Qwen did not answer the question: {text[:200]!r}")
-    confidence = answer.get("confidence")
-    if not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
-        raise ValueError(f"Qwen gave no usable confidence: {text[:200]!r}")
-    boxes = []
-    for box in answer.get("boxes") or []:
-        if isinstance(box, list) and len(box) == 4 and all(isinstance(v, (int, float)) for v in box):
-            # Qwen gives positions from 0 to 1000 across the picture, whatever its size
-            boxes.append([box[0] * width / 1000, box[1] * height / 1000, box[2] * width / 1000, box[3] * height / 1000])
-    return {"person": answer["person"], "confidence": float(confidence), "boxes": boxes}
-
-
 class QwenModel:
-    """Answers like YOLO did: {"person": bool, "confidence": float}, plus "boxes" in pixels."""
+    """Classifies the reported spot as person or other: {"person": bool, "confidence": None, "label": str}."""
 
     def __init__(self, name: str, url: str = OLLAMA_URL, send: Post = post, fetch: Callable[..., Any] = get):
         self.name, self._url, self._send = name, url, send
@@ -85,9 +55,9 @@ class QwenModel:
         import cv2
         import numpy as np
 
-        self._ask(cv2.imencode(".jpg", np.full((8, 8, 3), 128, np.uint8))[1].tobytes(), LOAD_S)
+        self._ask(cv2.imencode(".jpg", np.full((8, 8, 3), 128, np.uint8))[1].tobytes(), LOAD_S, TARGET_PROMPT)
 
-    def _ask(self, jpeg: bytes, timeout: float, prompt: str = PROMPT) -> str:
+    def _ask(self, jpeg: bytes, timeout: float, prompt: str) -> str:
         body = {
             "model": self.name, "stream": False, "think": False, "keep_alive": -1, "options": {"temperature": 0, "num_ctx": 4096},
             "messages": [{"role": "user", "content": prompt, "images": [base64.b64encode(jpeg).decode()]}],
@@ -96,12 +66,21 @@ class QwenModel:
 
     def check_target(self, image: Any, px: int, py: int, min_confidence: float) -> dict[str, Any]:
         """Classify the reported spot. A categorical answer has no numerical confidence."""
-        import cv2
-
         height, width = image.shape[:2]
         x, y = round(px), round(py)
         if not (0 <= x < width and 0 <= y < height):
             raise ValueError("Reported location outside the photograph")
+        # A plant can look like a person in one crop, so it has to look like one in all three
+        for shift in (0, -16, 16):
+            label = self._look(image, min(max(x + shift, 0), width - 1), y)
+            if label != "person":
+                break
+        return {"person": label == "person", "confidence": None, "label": label}
+
+    def _look(self, image: Any, x: int, y: int) -> str:
+        import cv2
+
+        height, width = image.shape[:2]
         # Keep the same point at the centre even for detections against a frame edge.
         radius = 96
         crop = image[max(0, y-radius):y+radius, max(0, x-radius):x+radius]
@@ -113,15 +92,4 @@ class QwenModel:
         label = self._ask(jpeg.tobytes(), ANSWER_S, TARGET_PROMPT).strip().lower()
         if label not in {"person", "other"}:
             raise ValueError(f"Unrecognized target classification: {label[:80]!r}")
-        return {"person": label == "person", "confidence": None, "label": label}
-
-    def check(self, pixels: Any, min_confidence: float) -> dict[str, Any]:
-        import cv2
-
-        ok, jpeg = cv2.imencode(".jpg", pixels, [cv2.IMWRITE_JPEG_QUALITY, 90])
-        if not ok:
-            raise ValueError("Cannot encode the picture")
-        height, width = pixels.shape[:2]
-        answer = read_answer(self._ask(jpeg.tobytes(), ANSWER_S), width, height)
-        person = answer["person"] and answer["confidence"] >= min_confidence
-        return {"person": person, "confidence": answer["confidence"] if person else 0.0, "boxes": answer["boxes"]}
+        return label

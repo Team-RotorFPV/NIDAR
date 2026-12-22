@@ -70,7 +70,7 @@ class Pad:
                 self.take(d, "Landing", now)
         elif self._x8_is_close(now):
             return False
-        elif self.state["stage"] == "Running" and self.dispatcher.needs_loading(now):
+        elif self.state["stage"] == "Running" and self.dispatcher.needs_loading(now) and not self._scout_is_launching():
             if self.safe_to_load(now):
                 self.take(X8, "Loading", now)
                 self.state.note(now, "Safe to load")
@@ -148,10 +148,11 @@ class Pad:
         return (
             self.state.flying(d, now) and r["state"] == "WaitingToLand" and not new_work
             and not r["lost"] and not r["pilot"] and self.state.silent_s(d, now) < NO_ANSWER_S
+            and r.get("paused") != "hover"
         )
 
     def _x8_is_close(self, now: float) -> bool:
-        """The X8 can wait only 30 s, so the pad stays free when it arrives within one landing."""
+        """The X8 still lands first (with both links lost it may wait up to 170 s for its slot), so keep the pad free when it arrives within one landing."""
         return self._wants_to_land(X8, now) and self.state.home_s(X8) < self.state.settings["landing_max_s"]
 
     def _follow_landing(self, now: float, may_order: bool) -> None:
@@ -194,6 +195,10 @@ class Pad:
         """The person given the pad may press "Loaded" until loading ends, even if a scout became due
         meanwhile: the alarm tells them to leave, and the X8 still launches only when the pad is free."""
         return bool(self.user) and self.user["why"] == "Loading" and self.safe_to_approach(X8, now)
+
+    def _scout_is_launching(self) -> bool:
+        """It launches first. Loading takes as long as the person needs, and the scout would wait for that."""
+        return any(self.state.drone(d)["launch"]["state"] == "Waiting" for d in SCOUTS)
 
     def _watch_loading(self, now: float) -> None:
         """Warn the person when a drone has to come back. It waits up to 2 minutes for them to leave."""

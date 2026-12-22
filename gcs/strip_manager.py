@@ -45,16 +45,32 @@ class StripManager:
     def finished(self) -> bool:
         return all(s["status"] in FINAL for s in self.all.values())
 
-    def retry_list(self, d: str, now: float) -> list[int]:
-        """A new sortie only reopens work that fits before the original return deadline."""
+    def work_list(self, d: str, now: float, again: bool = False) -> list[int]:
+        """The strips for a new or resumed flight that fit in the battery and the time left, from near the pad outward.
+
+        Its own strips that are left, or one of the other sector. `again` takes all its own strips, also the finished ones,
+        but only when none of them is left: a scout that was lost goes on where it stopped.
+        """
+        again = again and all(s["status"] in FINAL for s in self.all.values() if s["sector"] == int(d))
+        promised = {n for x in SCOUTS if x != d for n in self.state.drone(x)["list"]}
+        left = [
+            s for s in self.all.values()
+            if s["number"] not in promised and s["owner"] in (None, d)
+            and (again or s["status"] not in FINAL or (s["status"] == "NotCovered" and self.state["stage"] == "Done"))
+        ]
+        own = self._fitting(d, [s for s in left if s["sector"] == int(d)], now)
+        return own if own or again else self._fitting(d, left, now)[:1]
+
+    def _fitting(self, d: str, strips: list[dict[str, Any]], now: float) -> list[int]:
         r, m = self.state.drone(d), self.state.settings
         if r["battery"] is None:
             return []
-        elapsed = now - self.state["started_at"]
-        seconds = m["countdown_s"] + self.state.config(d)["height_m"] / m["climb_mps"]
-        route, at = [], PAD
-        for s in sorted(self.all.values(), key=lambda s: s["number"]):
-            if s["sector"] != int(d) or s["status"] not in FINAL or not self._reachable(d, at, s["number"]):
+        elapsed, seconds, at = now - self.state["started_at"], 0.0, self.state.position(d) or PAD
+        if not self.state.flying(d, now):
+            seconds, at = m["countdown_s"] + self.state.config(d)["height_m"] / m["climb_mps"], PAD
+        route = []
+        for s in sorted(strips, key=lambda s: s["number"]):
+            if not self._reachable(d, at, s["number"]):
                 continue
             finish = seconds + self.state.fly_s(d, at, s["start"]) + self.state.fly_s(d, s["start"], s["end"])
             back = finish + self.state.home_s(d, s["end"])
@@ -64,12 +80,16 @@ class StripManager:
                 seconds, at = finish, s["end"]
         return route
 
-    def retry(self, d: str, now: float) -> bool:
-        route = self.retry_list(d, now)
+    def give_list(self, d: str, now: float, again: bool = False) -> bool:
+        """Send work_list(). A finished strip on it counts as not flown."""
+        route = self.work_list(d, now, again)
         if not route or not self.send_list(d, route, now):
             return False
         for n in route:
-            self.strip(n).update(status="Waiting", owner=None, percent=None, failed=0, retried=True)
+            done = self.strip(n)["status"] in FINAL
+            self.strip(n).update(status="Waiting", owner=None, failed=0)
+            if done:
+                self.strip(n).update(percent=None, retried=True)
         return True
 
     # Sending lists
@@ -295,7 +315,7 @@ class StripManager:
         """In the air and listening. A scout at its waiting point can still go back to work."""
         r, user = self.state.drone(d), self.state["pad"]["user"]
         return (
-            self.state.flying(d, now) and not r["lost"] and not r["pilot"]
+            self.state.flying(d, now) and not r["lost"] and not r["pilot"] and not r.get("paused")
             and r["launch"]["state"] in ("Climbing", "Clear")
             and r["state"] in ("TakingOff", "Searching", "NoStrips", "WaitingToLand")
             and not (user and user["drone"] == d and user["why"] == "Landing")

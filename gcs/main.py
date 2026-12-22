@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 import uvicorn
-from fastapi import FastAPI, WebSocket
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from pymavlink.dialects.v20 import ardupilotmega as mav
 
 from gcs import mavlink_link
@@ -140,6 +140,11 @@ class PixhawkWorker(threading.Thread):
         finally:
             self._link.close()
 
+    def _restarted(self, booted_at: float) -> bool:
+        """A later start than in the message before. Compared with the first message, slow clock drift would add up to a restart."""
+        before, self._booted_at = self._booted_at, booted_at
+        return before is not None and booted_at - before > REBOOT_S
+
     def _tell(self) -> None:
         """Report only what the Pixhawk sent since the last time, never an old value again."""
         fresh, st = set(self._heard.fresh), self._link.status
@@ -153,12 +158,7 @@ class PixhawkWorker(threading.Thread):
             fields["battery"] = st["battery_pct"]
 
         clock = self._heard.last.get("SYSTEM_TIME")
-        rebooted = False
-        if clock:
-            booted_at = clock[0] - clock[1].time_boot_ms / 1000
-            rebooted = self._booted_at is not None and booted_at - self._booted_at > REBOOT_S
-            if rebooted or self._booted_at is None:
-                self._booted_at = booted_at
+        rebooted = clock is not None and self._restarted(clock[0] - clock[1].time_boot_ms / 1000)
         if rebooted:
             st.update(home_set=False, home_lat=None, home_lon=None)
         facts = {
@@ -189,6 +189,8 @@ class PixhawkWorker(threading.Thread):
                     mavlink_link.clear_old_plans(link)
                     mavlink_link.upload_fence(link, plan["fence"])
                     mavlink_link.upload_mission(link, mission)
+                    if plan["drones"][self.drone]["role"] == "carrier":
+                        mavlink_link.write_carrier_speed(link, plan["drones"][self.drone]["speed_mps"])
                 result = mavlink_link.verify(link, plan["fence"], mission)
                 errors = list(result.errors)
                 if result.fence_ok and result.mission_ok:
@@ -679,10 +681,24 @@ class Runtime:
             "up": {d: self._up(d, now) for d in DRONES},
             "safe_to_load": pad.loading_open(now),
             "kits_at_base": self.control.dispatcher.kits_at_base() if self.state["plan"] else None,
+            "x8_route": self.control.dispatcher.shown_route,
             "safe_to_approach": [d for d in DRONES if pad.safe_to_approach(d, now)],
             "can_launch": [d for d in DRONES if not self._busy and not self.control.launch_problems(d, now)],
-            "can_retry": [d for d in DRONES if not self._busy and not self.control.retry_problems(d, now)],
-            "can_retry_all": not self._busy and not self.control.retry_problems(None, now),
+            "blocked": self._blocked(now),
+        }
+
+    def _blocked(self, now: float) -> dict[str, Any]:
+        """What stops each mission button, for the screen. An empty list means it can be pressed."""
+        c, busy = self.control, ["wait until the upload has finished"] if self._busy else []
+        if not self.plan:
+            return {}
+        return {
+            "pause": {d: c.pause_problems(d, now) for d in DRONES},
+            "land": {d: c.pause_problems(d, now, land=True) for d in DRONES},
+            "resume": {d: busy or c.resume_problems(d, now) for d in DRONES},
+            "restart": {d: busy or c.restart_problems(d, now) for d in DRONES},
+            "continue": busy or c.continue_problems(now),
+            "new_mission": busy or c.new_mission_problems(now),
         }
 
     def _up(self, d: str, now: float) -> dict[str, bool]:
@@ -703,7 +719,8 @@ class Runtime:
         """A button on the screen. ValueError with the reason if it is not possible."""
         actions = {
             "load_kml": self._load_kml, "plan": self._make_plan, "upload": self._upload, "start": self._start,
-            "late_launch": self._late_launch, "retry": self._retry, "kits_loaded": self._kits_loaded,
+            "late_launch": self._late_launch, "pause": self._pause, "resume": self._resume, "continue": self._continue,
+            "restart": self._restart, "new_mission": self._new_mission, "kits_loaded": self._kits_loaded,
             "return_all": self._return_all, "land_all": self._land_all,
         }
         if name not in actions:
@@ -806,17 +823,47 @@ class Runtime:
         if d in SCOUTS and self.state.drone(d)["launch"]["state"] != "Waiting":
             raise ValueError(self.state["messages"][-1]["text"])
 
-    def _retry(self, data: dict[str, Any]) -> None:
-        raw = data.get("drone")
-        d = None if raw is None else str(raw)
-        if d is not None and d not in DRONES:
+    def _if_possible(self, *problems: list[str]) -> None:
+        """One of several drones is enough."""
+        if all(problems):
+            raise ValueError("; ".join(dict.fromkeys(", ".join(p) for p in problems)))
+
+    def _some_drones(self, data: dict[str, Any]) -> tuple[str, ...]:
+        """The drone in `data`, or all if there is none."""
+        if data.get("drone") is None:
+            return DRONES
+        if str(data["drone"]) not in DRONES:
             raise ValueError("Unknown drone")
-        if self._busy:
-            raise ValueError("Wait until the upload has finished")
-        problems = self.control.retry_problems(d, self.now())
-        if problems:
-            raise ValueError(", ".join(problems))
-        self._handle("retry", drone=d)
+        return (str(data["drone"]),)
+
+    def _pause(self, data: dict[str, Any]) -> None:
+        drones, land = self._some_drones(data), bool(data.get("land"))
+        self._if_possible(*(self.control.pause_problems(d, self.now(), land) for d in drones))
+        self._handle("pause", drone=drones[0] if len(drones) == 1 else None, land=land)
+
+    def _resume(self, data: dict[str, Any]) -> None:
+        drones, blocked = self._some_drones(data), self._blocked(self.now()).get("resume", {})
+        self._if_possible(*(blocked.get(d, ["there is no plan"]) for d in drones))
+        self._handle("resume", drone=drones[0] if len(drones) == 1 else None)
+
+    def _continue(self, data: dict[str, Any]) -> None:
+        self._if_possible(self._blocked(self.now()).get("continue", ["there is no plan"]))
+        self._handle("continue")
+
+    def _restart(self, data: dict[str, Any]) -> None:
+        d = str(data.get("drone"))
+        if d not in DRONES:
+            raise ValueError("Unknown drone")
+        self._if_possible(self._blocked(self.now()).get("restart", {}).get(d, ["there is no plan"]))
+        self._handle("restart", drone=d)
+
+    def _new_mission(self, data: dict[str, Any]) -> None:
+        """The same plan from the start. A new mission ID makes every drone forget the last one with this upload."""
+        self._if_possible(self._blocked(self.now()).get("new_mission", ["there is no plan"]))
+        self.pixhawks.clear()
+        self._queued_checks.clear()
+        self._handle("new_mission", plan=new_mission(self.plan))
+        self._upload({})
 
     def _kits_loaded(self, data: dict[str, Any]) -> None:
         if not self.control.pad.loading_open(self.now()):
@@ -917,8 +964,8 @@ def _content(m: Message) -> dict[str, Any]:
 async def _close(ws: WebSocket) -> None:
     try:
         await ws.close(code=1001)
-    except RuntimeError:
-        pass  # already closed
+    except (RuntimeError, WebSocketDisconnect):
+        pass  # already closed, or its network is gone
 
 
 async def serve(args: argparse.Namespace) -> None:

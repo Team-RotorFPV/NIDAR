@@ -23,16 +23,20 @@ Decides what the X8 does next (DIAGRAMS.md 3.3).
 | Function | What it does |
 |---|---|
 | `Dispatcher.decide(now)` | Runs in every loop, but only thinks again when something it depends on has changed. |
-| `Dispatcher._choose(flying, searching, waited_long, now)` | Picks the X8's next action, in the order agreed in DIAGRAMS.md 3.3 |
+| `Dispatcher._choose(flying, searching, waited_long, now)` | Picks the X8's next action: reachable Confirmed first (fewer than 2 failed tries, then 2+), then Doubtful only after the scouts finish and no `New` survivor is pending, if battery and time allow. |
 | `Dispatcher._go(route, flying, searching, now)` | Sends the targets, or queues the X8's launch if it is on the pad |
+| `Dispatcher._goes_without_load(now)` | The X8 goes on with the kits it has, because the base is empty or a lost scout makes loading unsafe |
+| `Dispatcher._next_route(searching, kits, now)` | The first group of survivors with a possible route |
+| `Dispatcher.show_route(now)` | The route on the map, also while the X8 is on the pad |
 | `Dispatcher._go_home(flying)` | Sends the X8 home, or cancels a launch that is no longer needed |
 | `Dispatcher._forget_targets()` | Takes every queued survivor off the X8's list |
 | `Dispatcher.needs_reload(kits, waiting)` | True with no kits, or with 1 or 2 kits and nobody waiting |
 | `Dispatcher.hover_or_return(waiting_time)` | Hover until the hover limit, then return |
+| `Dispatcher._can_serve_here(now)` | Battery and time for one more person right below the X8. With an empty base this alone decides between hovering and returning |
 | `Dispatcher.kits()` | The lower of the GCS count and the X8's own count. |
 | `Dispatcher.best_route(start, survivors, kits, first)` | Shortest way past as many survivors as there are kits, then back. Tries every order. Every line must be inside the fence. Returns (inf, []) if there is no such way. |
 | `Dispatcher.should_switch(old, new)` | Change the target the X8 is flying to only if the whole route gets enough shorter. |
-| `Dispatcher._route(survivors, now)` | Best route now, keeping the current target unless switching saves enough |
+| `Dispatcher._route(survivors, kits, now)` | The shortest route past as many people as the kits, battery and time allow, keeping the current target unless switching saves enough |
 | `Dispatcher._current(survivors)` | The first one on the newest list. The X8 may not have turned to it yet. |
 | `Dispatcher.can_reach_and_return(target, now)` | Battery and time for this one target alone, and a straight way home inside the fence. |
 | `Dispatcher._fits(start, route, now, kits)` | Checks battery and time for a whole route, including the way home |
@@ -41,7 +45,7 @@ Decides what the X8 does next (DIAGRAMS.md 3.3).
 | `Dispatcher.observe(now)` | Follow which survivor the X8 says it is flying to. |
 | `Dispatcher.lost()` | Nobody knows what the X8 does now. It follows the list it has, or goes home. |
 | `Dispatcher.add_result(event, now)` | A delivery result. The same result arriving twice changes nothing the second time. |
-| `Dispatcher._delivered(s, now, kits_left)` | Marks a kit as delivered and counts it once |
+| `Dispatcher._delivered(s, now, kits_left)` | Marks a kit as delivered, counts it once, and promotes a Doubtful survivor to Confirmed |
 | `Dispatcher.restore(event, now)` | Full state of the X8: settles every survivor whose result is unknown. `served` lists the places that got a kit, with the survivor's ID if the X8 still knows it. |
 | `Dispatcher.needs_loading(now)` | The X8 is on the pad after a flight, and new kits would help someone. |
 | `Dispatcher._useful_with_full_load(now)` | True if a full load could still reach someone |
@@ -145,6 +149,11 @@ The GCS program: connects the links, the Pixhawks, the screen and the picture mo
 | `Runtime._start(data)` | Button: start the mission |
 | `Runtime._late_launch(data)` | Button: launch a fixed drone |
 | `Runtime._kits_loaded(data)` | Button: Loaded, launch |
+| `Runtime._pause(data)`, `_resume(data)` | Buttons: Pause, Resume and Bring home, for one drone or all |
+| `Runtime._continue(data)` | Button: Continue mission |
+| `Runtime._restart(data)` | Button: Restart, for one drone |
+| `Runtime._new_mission(data)` | Button: Restart mission. Also uploads the plan again |
+| `Runtime._blocked(now)` | What stops each of these buttons now |
 | `Runtime._return_all(data)` | Button: Return all |
 | `Runtime._land_all(data)` | Button: Land all now |
 | `Runtime.video(drone)` | Notes that live video arrived, for the ready check |
@@ -185,8 +194,9 @@ Real MAVLink 2 interface for GCS -> Pixhawk communication.
 | `_verify_home_vs_pad(drone, actual_mission, orig, fence, max_pad_offset_m)` | Verify home separately vs pad origin and fence once EKF/GPS home is non-zero. |
 | `verify(drone, fence, mission, origin, setup_checksum, timeout)` | Read back fence and mission from Pixhawk and verify items, ArduPilot equivalences, home, and checksum. |
 | `_request_param(drone, name, timeout)` | Reads one Pixhawk setting |
-| `expected_pixhawk_params(drone_cfg, mission_cfg, pi_sysid)` | Build parameter rules from DRONES.md, including aliases, units, fence bits, and explicit Pi SYSID. |
-| `check_settings(drone, drone_cfg, mission_cfg)` | Read and verify Pixhawk parameters against DRONES.md (aliases, units, fence bits, explicit Pi SYSID). |
+| `write_carrier_speed(drone, speed_mps)` | Writes the plan speed to the X8's `WPNAV_SPEED` or `WP_SPD` while it is disarmed. The only Pixhawk setting the GCS writes. |
+| `expected_pixhawk_params(drone_cfg, mission_cfg, pi_sysid)` | Build parameter rules from DRONES.md, including aliases, units, fence bits, explicit Pi SYSID, `PLND_*` on every drone, and `WPNAV_SPEED` (`speed_mps` × 100, alias `WP_SPD`) on the X8. |
+| `check_settings(drone, drone_cfg, mission_cfg)` | Read and verify Pixhawk parameters against DRONES.md (aliases, units, fence bits, explicit Pi SYSID, `PLND_*`, and X8 `WPNAV_SPEED`). |
 
 ## `gcs/mission_control.py`, 722 lines
 
@@ -210,6 +220,11 @@ The mission loop (DIAGRAMS.md 2.1, 2.2 and 3.1). No networking, no waiting.
 | `MissionControl.late_launch(d, now)` | Launch a drone that was fixed, after a countdown. Returns what stops it, empty if it was accepted. |
 | `MissionControl.launch_problems(d, now)` | What stops a late launch of this drone right now. |
 | `MissionControl._on_loaded(event, now)` | Event: "Loaded, launch" was pressed |
+| `MissionControl._on_pause(event, now)`, `_on_resume` | Events: one drone or all to the waiting point or home, and back to work |
+| `MissionControl._follow_pauses(now)` | Sends paused drones to wait, and lands them when the battery is needed for it |
+| `MissionControl._on_continue(event, now)` | Event: go on after the end with the strips and people that are left |
+| `MissionControl._on_restart(event, now)` | Event: a landed scout flies the strips it has left, or all if none is. The X8 goes to everyone without a kit |
+| `MissionControl._on_new_mission(event, now)` | Event: everything from the start with the same plan, under a new mission ID |
 | `MissionControl._on_return_all(event, now)` | Event: Return all was pressed |
 | `MissionControl.return_all(now)` | Ends the mission and sends every drone home |
 | `MissionControl._on_land_all(event, now)` | Event: Land all now was pressed |
@@ -328,7 +343,7 @@ Who may use the pad: one drone or one person at a time (DIAGRAMS.md 2.7 and 3.5)
 | `Pad.next_to_land(now)` | X8 first, then the lowest battery. |
 | `Pad._is_waiting(d, now)` | True if a drone is at its waiting point and wants to land |
 | `Pad._wants_to_land(d, now)` | True if a drone says it waits to land and has no new work |
-| `Pad._x8_is_close(now)` | The X8 can wait only 30 s, so the pad stays free when it arrives within one landing. |
+| `Pad._x8_is_close(now)` | The X8 still lands first (with both links lost it may wait up to 170 s for its slot), so the pad stays free when it arrives within one landing. |
 | `Pad._follow_landing(now, may_order)` | Follows a landing until disarmed or sent back |
 | `Pad.safe_to_approach(d, now)` | The drone itself says it is disarmed, right now, and nothing was asked that could arm it. |
 | `Pad.safe_to_load(now)` | Safe to approach the X8, and no scout is due within 2 minutes. Checked all the time for the screen, also while someone is loading. |
@@ -347,7 +362,6 @@ Mission area planner for RescueSwarm.
 | `make_geofence(boundary, margin_m, pad)` | Shrink `boundary` inward by `margin_m` and return a closed [x, y] fence ring. |
 | `_split_at_angle(poly, pad, theta)` | Cuts the area with one line through the pad |
 | `_equal_split_candidates(poly, pad)` | Finds the cuts that give two equal halves |
-| `split_sectors(boundary, pad, preferred_angle_deg)` | Cut `boundary` into two equal-area contiguous halves through `pad`. |
 | `safe_route(start, end, fence, safety_inset_m)` | Return shortest polyline from `start` to `end` staying strictly inside `fence`. |
 | `_iter_lines(geom)` | Goes through all lines of a shape |
 | `_clip_strips(sector_poly, scan_clip, angle_deg, spacing_m, pad, fence_poly)` | Makes parallel strips and cuts them at the edge |
@@ -391,6 +405,8 @@ Who flies which strip (DIAGRAMS.md 2.5).
 | `StripManager.settled(d)` | True when the scout's status showed the newest list. |
 | `StripManager.send_list(d, numbers, now)` | Send a scout its complete list with a new plan number. |
 | `StripManager.first_list(d, now)` | The list for a scout on the pad: its own strips that are left, or one free strip of the other sector. |
+| `StripManager.work_list(d, now, again)` | The strips that fit in the battery and the time left. `again` includes its finished ones when none is left. |
+| `StripManager.give_list(d, now, again)` | Sends that list |
 | `StripManager.check_plan(d, now)` | The only place where a strip changes hands: the scout itself showed the new plan number. |
 | `StripManager.list_refused(d)` | The scout still holds its old list. |
 | `StripManager.free_strips(d)` | Free all unfinished strips of a scout that landed, is on its way home or was lost. |
@@ -432,9 +448,10 @@ The survivor list: positions, how sure we are, and where the kit is (DIAGRAMS.md
 | `Survivors._create(sid, position, now, status, drone)` | Adds a new survivor |
 | `Survivors.add_picture(report_id, path, image_time, now)` | A picture arrived. It can be earlier than its report. |
 | `Survivors.add_result(report_id, person, image_time, now)` | The bigger model's answer for a picture taken at image_time. |
-| `Survivors.run(now)` | Confirms survivors whose picture did not arrive in time |
-| `Survivors._judge(sid, now)` | Set New, Confirmed or Doubtful from the pictures of all its reports. |
-| `Survivors.add_extra_person(report, now)` | The X8 saw someone who was not on its list. It only knows 3 targets, so compare with all. |
+| `Survivors.add_failure(report_id, image_time, now)` | Marks a failed picture check so it becomes Doubtful instead of confirming or waiting for timeout. |
+| `Survivors.run(now)` | Marks survivors whose picture did not arrive in time as Doubtful (never Confirmed automatically). |
+| `Survivors._judge(sid, now)` | Set New, Confirmed or Doubtful from the pictures of all its reports. A missing picture, failed or absent model, timed-out check, or "no person" answer becomes Doubtful. |
+| `Survivors.add_extra_person(report, now)` | The X8 saw someone who was not on its list. It only knows 3 targets, so compare with all. New extra people start as Doubtful. |
 | `Survivors.set_final_position(sid, position)` | Use the X8's own position once it was centred over the person. |
 | `Survivors.drop_point(survivor)` | Where the X8 goes: the person, or the nearest point inside the fence. |
 
@@ -578,41 +595,6 @@ Settings loader for RescueSwarm YAML configurations.
 | `load_drones(config_dir)` | Load all drone YAML configs keyed by string MAVLink system ID ('1', '2', '3'). |
 | `load_mission_bundle(config_dir)` | Load (mission_settings, drones_by_id) from `config_dir`. |
 
-## `gcs/screen/app.js`, 870 lines
+## `gcs/screen/ui/src/`
 
-The browser part. `index.html` holds the page layout and `style.css` the look.
-
-| Function | What it does |
-|---|---|
-| `toGps()` | Metres to GPS, for the map |
-| `validGpsPair()` | Checks a GPS position |
-| `ringToLatLngs()` | A boundary as map points |
-| `polyAreaM2()` | Area of the boundary |
-| `fmtTime()` | Seconds as mm:ss |
-| `fmtUtc()` | Clock time for the message log |
-| `esc()` | Makes text safe to show |
-| `currentMinScoutHeightM()` | Height of the lower scout |
-| `swathWidthAtHeight()` | Width the camera sees |
-| `syncOverlapDisplayFromSpacing()` | Shows strip spacing as overlap |
-| `unlockAudio()` | Allows sound after the first click |
-| `playAlarmBeep()` | One alarm beep |
-| `syncAlarmSound()` | Beeps while LEAVE THE PAD is on |
-| `setView()` | Switches between Setup, Flight and Report |
-| `showError()` | Shows why a button was refused |
-| `sendAction()` | Sends a button press to the GCS |
-| `readSettingsForm()` | Reads the settings boxes |
-| `cancelHold()` | Cancels Land all now when released early |
-| `stepHold()` | Counts the 2 s hold |
-| `stageBadgeClass()` | Colour of the stage label |
-| `renderTopbar()` | Clock, strips, found, kits, pad and emergency buttons |
-| `renderSetup()` | Setup page and ready check |
-| `fitMapToBoundary()` | Zooms the map to the area |
-| `renderMap()` | Area, fence, strips, drones, survivors and X8 route |
-| `renderVideosAndDrones()` | Live video and the three drone cards |
-| `firstPictureForSurvivor()` | Best picture for the survivor list |
-| `renderSurvivorsAndMessages()` | Survivor list and message log |
-| `refreshReport()` | Loads the report |
-| `renderReport()` | Report page |
-| `applyConnectionLost()` | Warns and locks buttons if the GCS stops answering |
-| `scheduleNextPoll()` | Plans the next update |
-| `pollState()` | Asks the GCS for the newest state |
+The browser part, in React. `main.jsx` holds the pages and top bar, `Setup.jsx`, `Flight.jsx`, `Map.jsx` and `Report.jsx` the pages themselves, `gcs.js` the connection to the GCS and the survivor wording, and `style.css` the look. `npm run build` in `gcs/screen/ui` writes `gcs/screen/dist/`, which `server.py` serves.

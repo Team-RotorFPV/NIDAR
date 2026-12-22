@@ -25,10 +25,28 @@ def early_return(
     return battery_pct <= low_pct + needed
 
 
-def watch_process(proc: Any, spawn: Callable[[], Any]) -> tuple[Any, bool]:
-    """Restart a dead child process. Returns (process, restarted)."""
+VISION_START_TIMEOUT_S = 90.0
+VISION_HEALTH_TIMEOUT_S = 10.0
+
+
+def watch_process(
+    proc: Any,
+    spawn: Callable[[], Any],
+    *,
+    now: float | None = None,
+    started_at: float | None = None,
+    last_health: float | None = None,
+) -> tuple[Any, bool]:
+    """Restart a dead or hung child process. Returns (process, restarted)."""
     if proc is not None and proc.is_alive():
-        return proc, False
+        hung = now is not None and (
+            (last_health is not None and now - last_health >= VISION_HEALTH_TIMEOUT_S)
+            or (last_health is None and started_at is not None and now - started_at >= VISION_START_TIMEOUT_S)
+        )
+        if not hung:
+            return proc, False
+        proc.kill()
+        proc.join(timeout=0)
     nxt = spawn()
     nxt.start()
     return nxt, True

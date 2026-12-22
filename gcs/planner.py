@@ -160,26 +160,6 @@ def _equal_split_candidates(poly: Polygon, pad: tuple[float, float]):
     return out
 
 
-def split_sectors(
-    boundary: Sequence[Sequence[float]] | Polygon,
-    pad: Sequence[float] = (0.0, 0.0),
-    preferred_angle_deg: float | None = None,
-) -> tuple[list[list[float]], list[list[float]]]:
-    """Cut `boundary` into two equal-area contiguous halves through `pad`."""
-    poly = _require_polygon(boundary, require_closed=not isinstance(boundary, Polygon))
-    pad_xy = (float(pad[0]), float(pad[1]))
-    if not poly.contains(Point(pad_xy)):
-        raise ValueError("Pad must lie inside the boundary to split sectors")
-
-    cands = _equal_split_candidates(poly, pad_xy)
-    if preferred_angle_deg is None:
-        _, g1, g2, _ = min(cands, key=lambda c: c[3])
-    else:
-        pref = math.radians(preferred_angle_deg) % math.pi
-        _, g1, g2, _ = min(cands, key=lambda c: (round(min(abs(c[0] - pref), math.pi - abs(c[0] - pref)), 6), c[3]))
-    return _poly_to_ring(g1), _poly_to_ring(g2)
-
-
 def safe_route(
     start: Sequence[float],
     end: Sequence[float],

@@ -1,6 +1,6 @@
 """One translation layer of one piece of hardware.
 
-    python -m sim.layers telem2|webcam|wifi|lora --drone N      on drone N
+    python -m sim.layers telem2|webcam|wifi|lora|battery --drone N      on drone N
     python -m sim.layers wifi|lora --laptop                     on the laptop
 
 What each program has to be told, with N = 1, 2 or 3. sim/rotor.py and sim/tab.sh do that:
@@ -15,7 +15,8 @@ What each program has to be told, with N = 1, 2 or 3. sim/rotor.py and sim/tab.s
                    --camera http://127.0.0.1:900N  webcam
     Desktop GCS    --lora socket://127.0.0.1:19100
     ArduCopter     instance N-1, so its port is 5760 + 10 * (N-1)
-    Gazebo         camera topic /droneN/camera, RGB
+    Gazebo         camera topic /droneN/camera, RGB. Motor commands on UDP 9102 + 10 * (N-1)
+    Battery        between the two, on UDP 9002 + 10 * (N-1), where ArduCopter looks for Gazebo
 
 Between the Wi-Fi of a drone and the Wi-Fi of the laptop: TCP 18000, UDP 3456N and 3455N.
 """
@@ -43,6 +44,14 @@ async def drone(part: str, n: int, faults: Faults, host: str = "127.0.0.1") -> N
         camera = load_drones()[str(n)]["camera"]
         webcam = Webcam(f"/drone{n}/camera", 9000 + n, (camera["width"], camera["height"]), host)  # noqa: F841, it stops when nobody holds it
         await asyncio.Event().wait()
+    elif part == "battery":
+        from shared.settings import load_drones
+        from sim.layers import battery
+
+        port = 10 * (n - 1)
+        pack = battery.Battery(battery.POWER[n], load_drones()[str(n)]["battery"]["mah"])
+        await asyncio.to_thread(battery.run, pack, 9002 + port, 9102 + port, lambda: (faults.get("battery", "charge_pct", n), faults.get("battery", "number", n)),
+                                partial(battery.tell_pixhawk, 5762 + port))
     elif part == "wifi":
         works = partial(faults.get, "wifi", "works", n)
         await relay.tcp(8000 + n, 18000, works, lambda: faults.get("wifi", "delay_ms", n) / 1000, host=host)
@@ -66,14 +75,14 @@ async def laptop(part: str, faults: Faults, mission_planner: str, gcs: str = "12
 
 async def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m sim.layers")
-    parser.add_argument("part", choices=("telem2", "webcam", "wifi", "lora"))
+    parser.add_argument("part", choices=("telem2", "webcam", "wifi", "lora", "battery"))
     parser.add_argument("--drone", type=int, choices=(1, 2, 3))
     parser.add_argument("--laptop", action="store_true")
     parser.add_argument("--host", default="127.0.0.1", help="address the layers listen on, 0.0.0.0 for the network")
     parser.add_argument("--gcs", default="127.0.0.1", help="computer that runs the GCS")
     parser.add_argument("--mission-planner", metavar="IP", default="127.0.0.1", help="computer that runs Mission Planner")
     args = parser.parse_args()
-    if args.laptop == bool(args.drone) or (args.laptop and args.part in ("telem2", "webcam")):
+    if args.laptop == bool(args.drone) or (args.laptop and args.part in ("telem2", "webcam", "battery")):
         parser.error("say --drone N, or --laptop for wifi or lora")
     faults = Faults(Path(__file__).parent.parent / "faults.yaml")
     print(f"{args.part} layer of {'the laptop' if args.laptop else f'drone {args.drone}'} is running", flush=True)

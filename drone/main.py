@@ -27,7 +27,7 @@ from drone.scout import ScoutLogic, is_turning
 from drone.detector import SeenTwice
 from shared.camera_math import report_position
 from shared.geo import is_inside
-from drone.vision import CENTRE_IMGSZ, run_vision
+from drone.vision import CENTRE_IMGSZ, frame_size_ok, run_vision
 from drone.wifi_sender import MediaQueue, run_wifi_sender
 from shared.links import next_session
 from shared.lora_link import LoraLink
@@ -114,6 +114,7 @@ class DroneApp:
         self._vision_jobs: Any = None
         self._vision_results: Any = None
         self._vision_proc: Any = None
+        self._vision_started_at: float | None = None
         self._last_job_sent = 0.0
         self._deliver: dict[str, Any] | None = None
         self._tracker = SeenTwice()
@@ -184,7 +185,7 @@ class DroneApp:
             return "no setup data"
         if not self.pixhawk.hears_pixhawk():
             return "Pixhawk not answering"
-        if st["gps_fix"] < 3:
+        if st["gps_fix"] < 3 or st["clock_offset"] is None:
             return "no GPS"
         if not self.is_scout and self.logic.release.release is None:
             return "kit release failed"
@@ -367,7 +368,16 @@ class DroneApp:
             return {"job": "centre", "height_m": h, "imgsz": CENTRE_IMGSZ}
         return {"job": "idle", "height_m": h}
 
+    def _drop_vision_queues(self) -> None:
+        for old_q in (self._vision_jobs, self._vision_results):
+            if old_q is not None:
+                old_q.cancel_join_thread()  # avoid hanging on exit if a killed child left the feeder blocked
+                old_q.close()
+        self._vision_jobs = None
+        self._vision_results = None
+
     def _spawn_vision(self) -> Any:
+        self._drop_vision_queues()
         self._vision_jobs = self._ctx.Queue()
         self._vision_results = self._ctx.Queue()
         return self._ctx.Process(
@@ -383,7 +393,26 @@ class DroneApp:
             daemon=True,
         )
 
+    def _check_vision(self, now_mono: float) -> bool:
+        self._vision_proc, restarted = watch_process(
+            self._vision_proc,
+            self._spawn_vision,
+            now=now_mono,
+            started_at=self._vision_started_at,
+            last_health=self._last_health,
+        )
+        if restarted:
+            self._vision_started_at = now_mono
+            self._last_health = None
+            self._last_job = None
+            self._last_job_sent = 0.0
+            self.health.update(camera=False, vision=False)
+        return restarted
+
     def _scan(self, ev: dict[str, Any]) -> None:
+        camera = self._active_cfg()["camera"]
+        if not frame_size_ok(ev.get("frame_size"), camera):
+            return
         pose = self.pixhawk.position_at(ev["time"])
         if not pose or pose["x"] is None or not pose["height"] or is_turning(pose):
             return
@@ -391,9 +420,11 @@ class DroneApp:
         if n is not None:
             strip = next((s for s in self.setup["strips"] if s["number"] == n), None)
             if strip is not None:
-                progress = self.logic.strip_progress(pose["x"], pose["y"], strip)
-                self.logic.record_frame_on_strip(n, progress)
-        camera = self._active_cfg()["camera"]
+                progress = self.logic.strip_progress(
+                    pose["x"], pose["y"], strip, self.mission_cfg.get("strip_spacing_m", 19.0)
+                )
+                if progress is not None:
+                    self.logic.record_frame_on_strip(n, progress)
 
         def ground(x, y):
             return report_position(dict(pose, px=x, py=y), camera)
@@ -544,7 +575,7 @@ class DroneApp:
                 f"stale or incorrect release altitude (h={st['height']:.2f}m, h_age={h_age:.2f}s)",
             )
         camera = self._active_cfg()["camera"]
-        if frame_size is not None and (int(frame_size[0]), int(frame_size[1])) != (camera["width"], camera["height"]):
+        if not frame_size_ok(frame_size, camera):
             return (
                 "frame size mismatch",
                 f"frame size mismatch ({frame_size[0]}x{frame_size[1]} != {camera['width']}x{camera['height']})",
@@ -865,12 +896,13 @@ class DroneApp:
             lost
             and st["x"] is not None
             and home_s * cfg["speed_mps"] <= 10
+            and utc is not None
             and my_minute(self.drone_id, utc, m["landing_slot_s"])
         ):
             self.pixhawk.return_home()
             self.state = "Returning"
 
-    def step(self, now_mono: float, now_utc: float) -> None:
+    def step(self, now_mono: float, now_utc: float | None) -> None:
         if self._boot_at is None:
             self._boot_at = now_mono
         self.pixhawk.send_heartbeat()
@@ -920,7 +952,7 @@ class DroneApp:
 
     async def run(self, gcs_host: str, gcs_port: int = 8000) -> None:
         self.pixhawk.start()
-        self._vision_proc, _ = watch_process(None, self._spawn_vision)
+        self._check_vision(time.monotonic())
         stop = asyncio.Event()
         control_url = f"ws://{gcs_host}:{gcs_port}/ws/control/{self.drone_id}"
         media_url = f"ws://{gcs_host}:{gcs_port}/ws/media/{self.drone_id}"
@@ -931,8 +963,9 @@ class DroneApp:
         ]
         try:
             while True:
-                self._vision_proc, _ = watch_process(self._vision_proc, self._spawn_vision)
-                self.step(time.monotonic(), time.time())
+                now_mono = time.monotonic()
+                self._check_vision(now_mono)
+                self.step(now_mono, self.pixhawk.gps_time())
                 await asyncio.sleep(TICK_S)
         finally:
             stop.set()
@@ -944,6 +977,7 @@ class DroneApp:
                 self._vision_proc.join(timeout=3.0)
                 if self._vision_proc.is_alive():
                     self._vision_proc.terminate()
+            self._drop_vision_queues()
             self.pixhawk.close()
 
 

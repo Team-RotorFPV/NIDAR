@@ -57,7 +57,9 @@ class ScoutLogic:
 
     def record_frame_on_strip(self, strip_no: int, progress: float) -> None:
         """Mark one 10% slice along `strip_no` as seen (progress in [0, 1])."""
-        bucket = max(0, min(9, int(progress * 10)))
+        if not 0.0 <= progress <= 1.0:
+            return
+        bucket = min(9, int(progress * 10))
         self._seen_slices.setdefault(strip_no, set()).add(bucket)
 
     def strip_was_covered(self, strip_no: int) -> tuple[bool, int]:
@@ -124,11 +126,25 @@ class ScoutLogic:
             "strips_done": sorted(self.strips_done),
         }
 
-    def strip_progress(self, x: float, y: float, strip_info: dict[str, Any]) -> float:
+    def strip_progress(
+        self,
+        x: float,
+        y: float,
+        strip_info: dict[str, Any],
+        strip_spacing_m: float = 19.0,
+    ) -> float | None:
+        """Fraction along `strip_info` in [0, 1], or None past its ends or half `strip_spacing_m` aside."""
         sx, sy = strip_info["start"]
         ex, ey = strip_info["end"]
-        length = math.hypot(ex - sx, ey - sy)
+        dx, dy = ex - sx, ey - sy
+        length = math.hypot(dx, dy)
         if length <= 0:
-            return 0.0
-        proj = ((x - sx) * (ex - sx) + (y - sy) * (ey - sy)) / (length * length)
-        return max(0.0, min(1.0, proj))
+            return None
+        # Divide by dx*dx + dy*dy so exact end points yield 1.0 without hypot rounding overshoot.
+        proj = ((x - sx) * dx + (y - sy) * dy) / (dx * dx + dy * dy)
+        if not 0.0 <= proj <= 1.0:
+            return None
+        side = abs((x - sx) * dy - (y - sy) * dx) / length
+        if side > strip_spacing_m / 2:
+            return None
+        return proj

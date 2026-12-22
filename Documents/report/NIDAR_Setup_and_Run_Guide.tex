@@ -1,0 +1,784 @@
+\documentclass[10.5pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[a4paper,margin=18mm,top=21mm,bottom=20mm,headheight=14pt]{geometry}
+\usepackage[table]{xcolor}
+\usepackage{array,tabularx,longtable,booktabs,enumitem,titlesec,fancyhdr,caption,needspace,listings,float}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage[hidelinks,pdftitle={NIDAR RescueSwarm Setup, Linking, and Run Guide},pdfauthor={Team Rotor FPV}]{hyperref}
+\usepackage{xurl}
+
+% Palette aligned with RescueSwarm_Design.tex
+\definecolor{ink}{HTML}{1F3A4D}
+\definecolor{band}{HTML}{EDF2F5}
+\definecolor{linegray}{HTML}{C6D1D9}
+\definecolor{scouta}{HTML}{2B6E94}
+\definecolor{scoutb}{HTML}{4A90A8}
+\definecolor{carrier}{HTML}{B86B2D}
+\definecolor{simcol}{HTML}{5B528C}
+\definecolor{okgreen}{HTML}{237A4B}
+\definecolor{warnbg}{HTML}{FDF5EA}
+\definecolor{warnbd}{HTML}{C8793A}
+\definecolor{infobg}{HTML}{EEF4F8}
+\definecolor{infobd}{HTML}{2B6E94}
+\definecolor{codebg}{HTML}{F4F6F8}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt plus 1pt}
+\setlist{itemsep=2pt,topsep=2pt,parsep=0pt,leftmargin=1.5em}
+\renewcommand{\arraystretch}{1.22}
+\setlength{\tabcolsep}{5pt}
+\captionsetup{font=small,labelfont={bf,color=ink},skip=5pt}
+
+\titleformat{\section}{\Large\bfseries\color{ink}}{\thesection}{0.6em}{}[\vspace{-3pt}{\color{linegray}\hrule height 0.6pt}]
+\titleformat{\subsection}{\large\bfseries\color{ink}}{\thesubsection}{0.6em}{}
+\titleformat{\subsubsection}{\normalsize\bfseries\color{ink}}{}{0pt}{}
+\titlespacing*{\section}{0pt}{14pt}{6pt}
+\titlespacing*{\subsection}{0pt}{10pt}{3pt}
+\titlespacing*{\subsubsection}{0pt}{7pt}{2pt}
+
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small\color{ink}NIDAR RescueSwarm --- Setup \& Run Guide}
+\fancyhead[R]{\small\color{ink}\nouppercase{\leftmark}}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\renewcommand{\sectionmark}[1]{\markboth{#1}{}}
+\emergencystretch=3em
+
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcommand{\code}[1]{{\small\texttt{#1}}}
+\newcommand{\thead}[1]{\textbf{#1}}
+
+\lstdefinestyle{cmd}{
+  basicstyle=\footnotesize\ttfamily,
+  backgroundcolor=\color{codebg},
+  frame=single,
+  rulecolor=\color{linegray},
+  framerule=0.5pt,
+  xleftmargin=4pt,
+  xrightmargin=4pt,
+  aboveskip=5pt,
+  belowskip=6pt,
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  upquote=true
+}
+\lstset{style=cmd}
+
+\newcommand{\callout}[3]{%
+  \par\medskip\noindent
+  \begin{tikzpicture}
+    \node[
+      rectangle, rounded corners=2pt,
+      fill=#1, draw=#2, line width=0.7pt,
+      inner xsep=9pt, inner ysep=7pt,
+      text width=\dimexpr\linewidth-19.4pt\relax,
+      align=left, font=\small
+    ] {#3};
+  \end{tikzpicture}
+  \par\medskip
+}
+\newcommand{\note}[1]{\callout{infobg}{infobd}{\textbf{\color{infobd}Note.}~#1}}
+\newcommand{\warn}[1]{\callout{warnbg}{warnbd}{\textbf{\color{warnbd}Important.}~#1}}
+
+\tikzset{
+  box/.style={
+    rectangle, rounded corners=3pt, draw=ink, line width=0.7pt,
+    fill=white, align=center, font=\scriptsize, inner xsep=5pt, inner ysep=4pt
+  },
+  hwbox/.style={box, draw=scouta, fill=infobg},
+  pxbox/.style={box, draw=carrier, fill=warnbg},
+  simbox/.style={box, draw=simcol, fill=simcol!8},
+  lbl/.style={font=\tiny\sffamily, fill=white, inner sep=1pt, align=center},
+  link/.style={-{Stealth[length=4pt]}, line width=0.7pt, draw=ink},
+  bilink/.style={{Stealth[length=4pt]}-{Stealth[length=4pt]}, line width=0.7pt, draw=ink},
+  wifilink/.style={{Stealth[length=4pt]}-{Stealth[length=4pt]}, line width=0.75pt, draw=scouta},
+  loralink/.style={{Stealth[length=4pt]}-{Stealth[length=4pt]}, line width=0.75pt, draw=carrier, dashed},
+  oneway/.style={-{Stealth[length=4pt]}, line width=0.65pt, draw=black!60, densely dotted},
+  groupbox/.style={rectangle, rounded corners=4pt, draw=linegray, line width=0.8pt, fill=band!60, inner sep=8pt}
+}
+
+\begin{document}
+
+% ---------------------------------------------------------------------------
+% TITLE PAGE
+% ---------------------------------------------------------------------------
+\hypersetup{pageanchor=false}
+\begin{titlepage}
+\vspace*{28mm}
+{\color{ink}\rule{\linewidth}{1.4pt}}\par\vspace{8mm}
+{\Huge\bfseries\color{ink} NIDAR RescueSwarm\par}\vspace{3mm}
+{\LARGE\color{scouta} Setup, Linking, and Run Guide\par}\vspace{6mm}
+{\large A practical walkthrough for installing the drone program with Rotor on Raspberry~Pi,\\
+using the Desktop GCS, wiring real hardware, connecting the simulation translation layers,\\
+and running both field and simulated missions.\par}\vspace{8mm}
+{\color{ink}\rule{\linewidth}{1.4pt}}\par\vspace{12mm}
+
+\begin{tabular}{@{}L{34mm}L{120mm}@{}}
+\textbf{\color{ink}Team} & Team Rotor FPV --- VIT (NIDAR 2026--27) \\
+\textbf{\color{ink}Repository} & \code{Team-RotorFPV/NIDAR} (consolidated single repository with \code{sim/}) \\
+\textbf{\color{ink}Scope} & \code{drone/}, \code{shared/}, \code{gcs/}, \code{desktop/}, \code{lora/}, \code{config/}, \code{sim/}, and Rotor~0.6.2 \\
+\textbf{\color{ink}Core rule} & The drone and GCS programs are built for \textbf{real hardware}. Simulation lives entirely inside \code{sim/} and plugs in through translation layers. \\
+\textbf{\color{ink}Date} & 22 December 2026 \\
+\end{tabular}
+
+\vfill
+\callout{infobg}{infobd}{%
+\textbf{\color{ink}How to read this guide.}
+If you only need to fly \textbf{real hardware}, read Sections~1--4 and Section~6.
+If you only need to run the \textbf{simulation}, read Sections~1, 3, 5, and~7.
+Section~8 covers common problems and the small list of external files not stored in Git.
+}
+\end{titlepage}
+\hypersetup{pageanchor=true}
+
+\tableofcontents
+\clearpage
+
+% ---------------------------------------------------------------------------
+% SECTION 1
+% ---------------------------------------------------------------------------
+\section{Big Picture: What Is in This Repository}
+
+RescueSwarm coordinates \textbf{three drones} from \textbf{one Windows Ground Control Station (GCS)}:
+two scouting drones (the \textbf{9-inch scout}, ID~1, and the \textbf{7-inch scout}, ID~2) that search
+the area and report people, and one delivery drone (the \textbf{X8 carrier}, ID~3) that flies out and
+drops relief kits.
+
+Every drone runs the \textbf{exact same Python program} (\code{python -m drone.main}). Command-line
+arguments and YAML files tell it which drone it is, where its Pixhawk is, which camera and LoRa port
+to open, and which GCS address to call.
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}L{34mm}L{34mm}X@{}}
+\toprule
+\thead{Folder / File} & \thead{Where it goes} & \thead{What it does} \\
+\midrule
+\code{shared/} & Laptop \emph{and} every Pi & Message packing, COBS LoRa framing, dual-link retry logic, GPS/metre math, camera projection, YAML loader, logger. \\
+\code{drone/} & Every Pi only & Onboard mission app (\code{drone.main}), Pixhawk MAVLink interface, camera, YOLO detector, radio, Wi-Fi sender, failsafes, scout/carrier logic. \\
+\code{gcs/} & Laptop only & Python backend (\code{gcs.main}): KML loader, strip planner, MAVLink uploader/verifier, survivor verification, X8 dispatcher, pad lock, web UI (\code{gcs/screen/}). \\
+\code{desktop/} & Laptop only & Electron wrapper around \code{gcs/main.py} plus launcher UI, Ollama lifecycle, crash restart, and PyInstaller/electron-builder packaging. \\
+\code{config/} & Laptop \emph{and} every Pi & \emph{Hardware} defaults: \code{mission.yaml}, \code{drone\_9inch.yaml}, \code{drone\_7inch.yaml}, \code{drone\_x8.yaml}, \code{map.yaml}. \\
+\code{lora/lora\_bridge/} & Heltec LoRa 32 V3 boards & Arduino/C++ SX1262 firmware (\code{lora\_bridge.ino}). Flash the identical sketch to all four boards (1 laptop + 3 drones). \\
+\code{sim/} & Simulation laptop (WSL) & \emph{Optional only.} Gazebo world, Iris stand-in drones, ArduCopter SITL launcher, Rotor demo helper, translation layers, stubs, and generated \code{sim/config\_lan/}. \\
+\code{tests/} & Development laptop & Automated pytest suite for GCS, drone, screen, and browser checks. \\
+\bottomrule
+\end{tabularx}
+\caption{What lives in \code{NIDAR/} and which machine needs each folder.}
+\end{table}
+
+\warn{Hardware programs never depend on \code{sim/}. On real drones and the real field laptop, you can delete \code{sim/} completely and everything still runs using \code{config/} and normal serial, camera, Wi-Fi, and MAVLink endpoints.}
+
+\subsection{The \code{shared/} version match rule}
+On connection, the GCS compares its \code{program\_version()} hash against every drone's hash.
+That function hashes all Python files in \code{shared/*.py} (normalising line endings).
+If you edit any file in \code{shared/}, copy the updated \code{shared/} folder to the laptop and all three drone computers before flying---otherwise the ready check will fail \code{program\_version}.
+
+\subsection{External items not stored in Git}
+Cloning the repository gives you all source code, configs, LoRa firmware, Gazebo meshes/textures, and tests, but you still install these external dependencies once per machine:
+\begin{itemize}
+  \item \textbf{Drone YOLO weights:} the NCNN export folders \code{yolo26s-aerialperson-640\_ncnn\_model} (scouts) and \code{yolo26s-aerialperson-256\_ncnn\_model} (X8). \code{Documents/SOFTWARE.md} has the export commands.
+  \item \textbf{Laptop picture verifier:} either Ollama with \code{qwen3.5:4b} (or another pulled Ollama model), or a local YOLO \code{.pt} file.
+  \item \textbf{Rotor~0.6.2 (\code{.deb}):} installed on each Pi from the separate \code{RASPI} repository build (\code{rotor\_0.6.2\_arm64.deb}).
+  \item \textbf{X8 kit-release driver:} hardware stepper driver module (\code{nidar\_release}) on the real X8 companion computer.
+  \item \textbf{Simulation-only binaries (WSL):} Gazebo Harmonic, \code{ardupilot\_gazebo} plugin/models, Linux \code{arducopter} SITL, and Linux \code{rotor}.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+% SECTION 2
+% ---------------------------------------------------------------------------
+\clearpage
+\section{Installing the Drone Program on a Raspberry Pi with Rotor}
+
+\textbf{Rotor} (from the \code{RASPI} project, version~0.6.2) is the companion-computer manager on each
+drone's ARM64 Linux board (Raspberry~Pi~4/5 or equivalent). It owns the physical TELEM2 connection to
+the Pixhawk, runs \code{mavlink-routerd} to fan MAVLink out to trusted destinations, checks Pixhawk
+parameter baselines on activation, and supervises foreground programs such as \code{drone.main} inside
+a private pseudo-terminal (PTY).
+
+\warn{Rotor owns the Pixhawk serial/UART/USB port. \textbf{Never} point \code{drone.main} directly at \code{/dev/ttyAMA2} or \code{/dev/ttyACM0}. Always let Rotor route MAVLink to \code{udp:127.0.0.1:14540} inside the Pi.}
+
+\subsection{Step 1 --- Install Rotor on the Pi}
+On each 64-bit ARM64 Debian/Raspberry~Pi OS board, copy \code{rotor\_0.6.2\_arm64.deb} and its
+\code{.sha256} file, verify, and install:
+
+\begin{lstlisting}
+dpkg --print-architecture          # must print arm64
+sha256sum -c rotor_0.6.2_arm64.deb.sha256
+sudo apt install ./rotor_0.6.2_arm64.deb
+systemctl status rotor
+sudo -u rotor-svc rotor inventory
+\end{lstlisting}
+
+Rotor creates the restricted \code{rotor-svc} user (with \code{dialout} group access), stores its data
+in \code{/var/lib/rotor}, and starts in \textbf{manual mode} without writing anything to the Pixhawk.
+Make sure no older service (such as a standalone \code{mavlink-router} or getty console) owns the same
+UART or UDP port.
+
+\subsection{Step 2 --- Copy the NIDAR code and create the Pi Python environment}
+Place the repository files readable by \code{rotor-svc} (for example \code{/opt/nidar}). Only
+\code{shared/}, \code{drone/}, \code{config/}, and \code{requirements-drone.txt} are required on the drone, plus your YOLO model
+file and a writable data folder such as \code{/var/lib/rotor/nidar-data}.
+
+\begin{lstlisting}
+# On your laptop (adjust user/host per drone: e.g. pi52.local, pi51.local, arduino.local)
+scp -r shared drone config requirements-drone.txt user@drone-host:/tmp/nidar-upload
+
+# On the Pi: install to /opt/nidar readable by rotor-svc
+sudo mkdir -p /opt/nidar /opt/nidar/models /var/lib/rotor/nidar-data
+sudo cp -r /tmp/nidar-upload/{shared,drone,config,requirements-drone.txt} /opt/nidar/
+sudo chown -R root:rotor-svc /opt/nidar
+sudo chmod -R a+rX /opt/nidar
+sudo chown -R rotor-svc:rotor-svc /var/lib/rotor/nidar-data
+
+# Create a Python 3.12+ virtual environment on the Pi with runtime deps
+python3 -m venv /opt/nidar/.venv
+/opt/nidar/.venv/bin/pip install -r /opt/nidar/requirements-drone.txt
+# Copy the YOLO folder of this drone into /opt/nidar/models/ (640 for a scout, 256 for the X8)
+\end{lstlisting}
+
+Verify that \code{/opt/nidar/config/drone\_*.yaml} and \code{mission.yaml} match the laptop's copy,
+and check that the Pi's \code{shared/} directory is identical to the laptop's. On the X8 board only,
+also install the real hardware stepper driver module used by \code{drone/kit\_release.py}. The pins in
+\code{requirements-drone.txt} are copied from \code{requirements-gcs.txt} on the laptop (Python~3.12.10)
+and have not been tested on the Pi yet; confirm they install on ARM64 Linux and keep identical versions
+on all three drones.
+
+\subsection{Step 3 --- Register \code{nidar} as a Rotor program manifest}
+Rotor launches programs from JSON manifests under \code{/var/lib/rotor/apps/<id>.json}. Save the
+example below as \code{/tmp/nidar.json}, editing the \code{--drone} ID (\code{1}, \code{2}, or
+\code{3}), \code{--gcs} IP, LoRa port, camera index, and model path for that specific board:
+
+\begin{lstlisting}
+{
+  "directory": "/opt/nidar",
+  "command": [
+    "/opt/nidar/.venv/bin/python",
+    "-m", "drone.main",
+    "--drone", "1",
+    "--mavlink", "udp:127.0.0.1:14540",
+    "--gcs", "192.168.10.2",
+    "--port", "8000",
+    "--lora", "/dev/serial/by-id/usb-Silicon_Labs_CP2102-if00-port0",
+    "--camera", "0",
+    "--model", "/opt/nidar/models/yolo26s-aerialperson-640_ncnn_model",
+    "--folder", "/var/lib/rotor/nidar-data",
+    "--config", "/opt/nidar/config"
+  ],
+  "routes": ["udp:127.0.0.1:14540"],
+  "automatic": false,
+  "env": {
+    "PYTHONUNBUFFERED": "1",
+    "OMP_NUM_THREADS": "2"
+  },
+  "stop_seconds": 5,
+  "interrupt": true
+}
+\end{lstlisting}
+
+Key manifest rules from Rotor~0.6.2:
+\begin{itemize}
+  \item \code{command[0]} must be an \textbf{absolute} executable path (use the venv Python directly).
+  \item Keep \code{automatic} set to \code{false} for any program that can arm or command motion; start it by hand from the Rotor dashboard after bench checks.
+  \item Declare \code{udp:127.0.0.1:14540} in \code{routes} so \code{mavlink-routerd} sends MAVLink to \code{drone.main}.
+  \item Use \code{/dev/serial/by-id/...} for \code{--lora} so USB unplug/replug does not shift \code{/dev/ttyUSB0} to \code{/dev/ttyUSB1}.
+  \item Set \code{interrupt: true} so Rotor stops \code{drone.main} cleanly with \code{SIGINT}.
+  \item Set \code{--drone} to \code{1} (9-inch scout), \code{2} (7-inch scout), or \code{3} (X8 carrier).
+\end{itemize}
+
+Validate and install the manifest as \code{rotor-svc}:
+\begin{lstlisting}
+rotor-program inspect /opt/nidar/drone/main.py     # optional: preview detected routes
+rotor-program check /tmp/nidar.json                # verifies paths, permissions, and fields
+sudo -u rotor-svc rotor-program install /tmp/nidar.json --replace
+\end{lstlisting}
+
+\subsection{Step 4 --- Open the Rotor dashboard and create the drone profile}
+Rotor listens on loopback port \code{8730} by default. Forward it over SSH from your laptop
+(never expose plain HTTP port \code{8730} directly to the LAN):
+
+\begin{lstlisting}
+ssh -N -L 8730:127.0.0.1:8730 user@drone-host
+\end{lstlisting}
+
+Open \code{http://127.0.0.1:8730} in a browser (create a password on first visit). With propellers
+removed and the Pixhawk powered and configured via Mission Planner first:
+\begin{enumerate}
+  \item Click \textbf{New profile}. Choose profile name (e.g.\ \code{NIDAR}) and drone name (e.g.\ \code{Drone1}).
+  \item Under \textbf{Connection}, select the physical TELEM2 link (e.g.\ \code{/dev/ttyAMA2:921600} or USB serial \code{/dev/serial/by-id/...:921600}). Keep the baud rate at \code{921600} because the Pi asks the Pixhawk for position and attitude at 20\,Hz every second. Click \textbf{Scan devices} if you just plugged in a cable.
+  \item Click \textbf{Test each link} to confirm MAVLink~2 heartbeats and a non-zero Pixhawk UID.
+  \item Click \textbf{Connect \& read parameters} and choose your parameter policy (typically keeping your Mission Planner values as the baseline).
+  \item Select the installed program \code{nidar} and add the \textbf{extra routes} so MAVLink reaches the laptop over Wi-Fi:
+    \begin{itemize}
+      \item Drone~1 (9-inch): \code{udp:192.168.10.2:14561} and \code{udp:192.168.10.2:14550}
+      \item Drone~2 (7-inch): \code{udp:192.168.10.2:14562} and \code{udp:192.168.10.2:14550}
+      \item Drone~3 (X8): \code{udp:192.168.10.2:14563} and \code{udp:192.168.10.2:14550}
+    \end{itemize}
+  \item Save the profile, then click \textbf{Review \& activate}.
+  \item Once active, open the \code{nidar} program row and click \textbf{Start}. Open \textbf{Terminal} beside it to watch live output.
+\end{enumerate}
+
+\note{The equivalent CLI commands exist too: \code{sudo -u rotor-svc rotor status}, \code{rotor start NIDAR/Drone1 nidar}, \code{rotor halt NIDAR/Drone1 nidar}, and \code{rotor resume}. If you ever kill \code{drone.main} from SSH, Rotor shows \emph{``Program nidar exited. Restart manually.''}---restart it from the dashboard (or \code{rotor start}).}
+
+\subsection{Step 5 --- Flash the four Heltec LoRa boards}
+All four Heltec WiFi LoRa~32~V3 boards (ESP32-S3 + SX1262) run the exact same sketch:\\
+\code{lora/lora\_bridge/lora\_bridge.ino}. Install the \textbf{RadioLib} library in Arduino~IDE and
+flash all four boards without changing any radio parameter:
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}L{40mm}L{35mm}L{78mm}@{}}
+\toprule
+\thead{Parameter} & \thead{Value} & \thead{Notes} \\
+\midrule
+Frequency / Band & 866.0\,MHz (IN865) & Identical across all 4 boards. \\
+Bandwidth / SF / CR & 125\,kHz / SF7 / 4/5 & Sync word \code{0x12} (private, not LoRaWAN \code{0x34}). \\
+TX power & 20\,dBm & Lower to 14\,dBm if operating under 25\,mW ERP SRD limits. \\
+USB serial & 115200 baud, COBS & Binary frames terminated by \code{0x00}; max 255 bytes; no debug text on USB. \\
+Pins (Heltec V3 SX1262) & NSS 8, DIO1 14, RST 12, BUSY 13 & Built-in SPI (SCK 9, MOSI 10, MISO 11), LED 35. \\
+\bottomrule
+\end{tabular}
+\caption{LoRa bridge settings in \code{lora/lora\_bridge/lora\_bridge.ino} (must match \code{shared/lora\_link.py}).}
+\end{table}
+
+\warn{Always attach the antenna \textbf{before} powering a Heltec LoRa board. Transmitting without an antenna can damage the SX1262 RF front end.}
+
+% ---------------------------------------------------------------------------
+% SECTION 3
+% ---------------------------------------------------------------------------
+\section{Setting Up and Using the Desktop GCS Program}
+
+The Windows GCS consists of two cooperating processes inside one desktop app:
+\begin{itemize}
+  \item \textbf{Electron window (\code{desktop/}):} shows the launcher, hosts the React UI, starts/stops the backend (and optional Ollama server), and auto-restarts the backend after a crash.
+  \item \textbf{Python backend (\code{gcs/main.py}):} receives MAVLink, LoRa, Wi-Fi control, video, and detection photos; plans strips; runs picture verification; manages mission state on disk; and serves the web UI at \code{http://localhost:8000}.
+\end{itemize}
+
+\subsection{Installing or packaging the GCS on Windows}
+\textbf{From source (development mode):}
+\begin{lstlisting}
+# From the NIDAR repository root in PowerShell (Python 3.12 + Node.js/npm required)
+py -3.12 -m venv .venv
+.venv\Scripts\python -m pip install -r requirements-gcs.txt
+npm ci --prefix desktop
+npm --prefix desktop start
+\end{lstlisting}
+
+\textbf{Single portable desktop bundle (optional):}
+If you want a standalone \code{RescueSwarm GCS.exe} with PyInstaller-frozen backend, Electron shell,
+and bundled Ollama + \code{qwen3.5:4b} model, run \code{desktop\textbackslash build.ps1}. The output
+lands in \code{desktop\textbackslash release\textbackslash win-unpacked\textbackslash RescueSwarm GCS.exe}.
+Pass \code{-SkipOllama -SkipModel} on rebuilds when only UI or Python code changed.
+
+\subsection{Launcher settings}
+When the app opens, you see \textbf{RescueSwarm GCS --- Launcher}. Your selections persist in\\
+\code{\%APPDATA\%\textbackslash rescueswarm-gcs-desktop\textbackslash desktop-config.json}.\\
+Passing \code{--profile=path\textbackslash to\textbackslash file.json} applies one-session overrides without
+overwriting your saved hardware settings.
+
+\begin{table}[H]
+\centering\footnotesize\renewcommand{\arraystretch}{1.06}
+\begin{tabularx}{\linewidth}{@{}L{42mm}X@{}}
+\toprule
+\thead{Launcher field} & \thead{What to pick} \\
+\midrule
+Picture verification model &
+\textbf{Qwen~3.5~4B (Bundled)}: offline Ollama on port \code{11435} (recommended when bundled). \newline
+\textbf{External Ollama}: connects to system Ollama on port \code{11434} (e.g.\ \code{qwen3.6:35b-a3b}). \newline
+\textbf{YOLO .pt}: pick a local PyTorch weights file. \newline
+\textbf{No Picture Model}: fast start; found people stay unconfirmed and are visited last (after scouts finish and no reachable confirmed person remains). \\
+Accept drones over LAN (\code{--lan}) & Keep \textbf{checked} when drones connect over Wi-Fi (binds \code{0.0.0.0:8000}). Unchecked binds \code{127.0.0.1} only. \\
+GCS Port & Default \code{8000}. Must match \code{--port} on the drones and in the launcher URL. \\
+LoRa Port or Socket URL & Real hardware: click \textbf{Scan} and pick the Heltec USB COM port (e.g.\ \code{COM5}). Simulation only: \code{socket://127.0.0.1:19100}. \\
+Configuration folder & Leave on \textbf{Default} for real hardware (\code{config/}, static IPs \code{192.168.10.11--13}). Simulation overrides this to \code{sim/config\_lan/} (generated by \code{sim\textbackslash start.ps1}). \\
+Mission Folder & Leave empty to create a fresh timestamped folder under \code{logs/}, or click \textbf{Resume\ldots} to continue a prior run's \code{state.json}. \\
+\bottomrule
+\end{tabularx}
+\caption{Launcher controls and hardware defaults.}
+\end{table}
+
+\subsection{Using the GCS during a mission}
+{\small\begin{enumerate}[itemsep=1pt,topsep=1pt]
+  \item \textbf{Setup:} Load the field boundary \code{.kml} file. The GCS computes the pad origin from the grounded drones' GPS. Check mission settings:
+    \begin{itemize}
+      \item \textbf{Starting kits} (1 to 10): enter how many kits are physically loaded on the X8 right now. Total mission stock is \textbf{10 kits}, and includes the initial load.
+      \item \textbf{Strip spacing, fence margin, heights, speeds:} heights must stay at least \code{5\,m} apart (\code{30/25/20\,m} default).
+    \end{itemize}
+    Click \textbf{Make plan}. Each new plan creates a fresh \code{mission\_id} so drones automatically clear stale strips and delivered spots from previous missions.
+  \item \textbf{Upload \& verify:} Click \textbf{Upload}. For each connected disarmed drone, the GCS uploads the geofence and Auto mission to its Pixhawk, sends setup data to its Pi over Wi-Fi, reads everything back, and checks the required Pixhawk parameters (Section~\ref{sec:links}).
+  \item \textbf{Ready check \& Start:} Wait until all red blockers clear on the ready check (GPS, home near pad, Pi heartbeat, camera, detector, prearm, \code{program\_version}, LoRa + Wi-Fi answers, live video, full battery $\ge 95\%$). Click \textbf{Start} (unlocks when at least one scout is ready).
+  \item \textbf{Flight monitoring:} Watch the three drone cards (live frame-by-frame video, altitude, battery, mode, LoRa/Wi-Fi pills, X8 kit count), the live map, and survivor cards (confirmed \textbf{Node~N}, or \textbf{Unconfirmed} for doubtful sightings). Click any video thumbnail to enlarge it.
+  \item \textbf{X8 reload workflow:} When the X8 lands and the pad is clear, the GCS displays \textbf{Safe to load}. Swap/add kits, enter \textbf{how many kits were added} (can be less than, equal to, or greater than 5, as long as onboard total does not exceed remaining mission stock), and click \textbf{Loaded, launch}. The GCS waits for the X8 to confirm the new count before clearing takeoff.
+  \item \textbf{Pause and Resume:} \textbf{Pause} sends one drone, or all, to its waiting point, where it hovers. \textbf{Resume} sends it back to its unfinished work. \textbf{Bring home} lands it, and it stays out until \textbf{Resume}. A paused drone lands by itself when its battery is needed for the landing.
+  \item \textbf{Continue and Restart:} \textbf{Continue mission} goes on after the end with the strips and people that are left, inside the original deadline (\code{all\_back\_by\_s}, default 26:00). \textbf{Restart} on a landed drone repeats its whole part: a scout flies its sector again, the X8 goes to everyone without a kit. \textbf{Restart mission} starts the same plan from zero with a new clock and uploads it again, so it needs full batteries. The old report stays as \code{report-N.json}. A button that is not possible now says why.
+  \item \textbf{Emergency controls:} \textbf{Return all} sends drones to waiting points and orderly landing. \textbf{Land all now} commands immediate landing everywhere.
+  \item \textbf{Report \& logs:} Every run saves \code{state.json}, \code{log.jsonl}, \code{report.json}, and captured images inside the run folder (click the logs shortcut or open the folder shown in the launcher).
+\end{enumerate}}
+
+\note{The Electron app blocks the \textbf{Reconfigure / Restart Engine} action while a mission is active or any drone reports armed, so an accidental click cannot kill the GCS mid-flight. If the backend ever crashes unexpectedly, Electron restarts it automatically on the same run folder to resume from \code{state.json}.}
+
+\subsection{Direct CLI launch (without Electron)}
+You can also run the backend directly for headless testing or debugging:
+\begin{lstlisting}
+.venv\Scripts\python -m gcs.main --lan --port 8000 --lora COM5 --model qwen3.5:4b --config config
+\end{lstlisting}
+Use \code{--folder logs\textbackslash my\_run} to resume an existing run folder, or omit \code{--model} to run without picture verification.
+
+% ---------------------------------------------------------------------------
+% SECTION 4
+% ---------------------------------------------------------------------------
+\clearpage
+\section{How Everything Links in Real Life (Actual Hardware)}\label{sec:links}
+{\parskip=2.5pt\relax
+
+In the field, all devices share one private Wi-Fi network (AP at \code{192.168.10.1}) plus one
+independent 866\,MHz LoRa radio network. Telemetry, commands, video, and detection photos flow
+over Wi-Fi; compact redundant commands and statuses also flow over LoRa so either link can fail
+without losing control.
+
+\begin{figure}[H]
+\centering
+\resizebox{0.64\linewidth}{!}{%
+\begin{tikzpicture}[node distance=8mm and 10mm]
+  % Drone stack (left)
+  \node[pxbox, minimum width=28mm, minimum height=12mm] (px) {\textbf{Pixhawk (ArduPilot)}\\SYSID 1 / 2 / 3\\GCS\_SYSID 201--203};
+  \node[hwbox, right=14mm of px, minimum width=30mm, minimum height=12mm] (rotor) {\textbf{Rotor 0.6.2}\\(\code{mavlink-routerd})\\Web UI :8730 via SSH};
+  \node[hwbox, below=10mm of rotor, minimum width=30mm, minimum height=12mm] (app) {\textbf{\code{drone.main}}\\YOLO + vision + radio\\Wi-Fi sender + failsafe};
+  \node[box, left=14mm of app, minimum width=28mm, minimum height=10mm] (cam) {\textbf{USB Webcam}\\(index \code{0}, 1280$\times$720)};
+  \node[box, below=9mm of cam, minimum width=28mm, minimum height=10mm] (kit) {\textbf{X8 Kit Stepper}\\(drone 3 only)\\\code{kit\_release.py}};
+  \node[pxbox, below=9mm of app, minimum width=30mm, minimum height=10mm] (lora_d) {\textbf{Heltec LoRa V3}\\USB \code{/dev/serial/by-id/...}\\115200 COBS};
+
+  \begin{scope}[on background layer]
+    \node[groupbox, fit=(px)(rotor)(app)(cam)(kit)(lora_d), label={[font=\scriptsize\bfseries,color=ink]above:Each Drone (repeat for 9-inch [1], 7-inch [2], X8 [3])}] (dronegrp) {};
+  \end{scope}
+
+  % Network (middle)
+  \node[box, right=21mm of rotor, minimum width=24mm, minimum height=12mm, draw=scouta, thick] (ap) {\textbf{Wi-Fi AP}\\192.168.10.1\\(private LAN)};
+  \node[box, right=21mm of lora_d, minimum width=24mm, minimum height=12mm, draw=carrier, thick, dashed] (rf) {\textbf{866 MHz RF}\\IN865, SF7\\BW 125 kHz};
+
+  % Laptop stack (right)
+  \node[hwbox, right=22mm of ap, minimum width=32mm, minimum height=12mm] (gcs) {\textbf{GCS Backend}\\(\code{gcs.main})\\192.168.10.2:8000};
+  \node[box, above=10mm of gcs, minimum width=32mm, minimum height=10mm] (mp) {\textbf{Mission Planner}\\UDP 14550 (one-way)\\Backup view};
+  \node[box, below=10mm of gcs, minimum width=32mm, minimum height=11mm] (ui) {\textbf{Electron Window}\\React UI + Ollama\\(\code{qwen3.5:4b} :11435)};
+  \node[pxbox, right=22mm of rf, minimum width=32mm, minimum height=10mm] (lora_l) {\textbf{Heltec LoRa V3}\\USB \code{COM5}\\115200 COBS};
+
+  \begin{scope}[on background layer]
+    \node[groupbox, fit=(mp)(gcs)(ui)(lora_l), label={[font=\scriptsize\bfseries,color=ink]above:GCS Laptop (Windows, 192.168.10.2)}] (lapgrp) {};
+  \end{scope}
+
+  % Connections inside drone
+  \draw[bilink] (px) -- node[lbl, above]{TELEM2\\921600} (rotor);
+  \draw[bilink] (rotor) -- node[lbl, right]{UDP 127.0.0.1\\:14540} (app);
+  \draw[link] (cam) -- node[lbl, above]{USB} (app);
+  \draw[link] ([xshift=-5mm]app.south west) |- node[lbl, pos=0.28, left]{driver} (kit.east);
+  \draw[bilink] (app) -- node[lbl, right]{USB serial} (lora_d);
+
+  % Connections across Wi-Fi
+  \draw[wifilink] (rotor.east) -- node[lbl, above]{UDP 1456N\\UDP 14550} (ap.west);
+  \draw[wifilink] (app.east) -| (ap.south);
+  \draw[wifilink] (ap.east) -- node[lbl, above]{UDP 1456N\\TCP 8000 WS} (gcs.west);
+  \draw[oneway] (ap.north) |- node[lbl, pos=0.72, above]{UDP 14550 (1-way)} (mp.west);
+
+  % Connections across LoRa
+  \draw[loralink] (lora_d.east) -- (rf.west);
+  \draw[loralink] (rf.east) -- (lora_l.west);
+  \draw[bilink] (lora_l.north) -- node[lbl, right]{USB serial} (ui.south);
+
+  % Inside laptop
+  \draw[bilink] (gcs) -- node[lbl, right]{HTTP / API} (ui);
+  \draw[oneway] (gcs.north) -- node[lbl, right]{on Wi-Fi loss} (mp.south);
+\end{tikzpicture}%
+}
+\caption{Real-hardware wiring and data flow. Every arrow corresponds to a real cable, serial bus, Wi-Fi socket, or RF link.}
+\label{fig:hw}
+\end{figure}
+
+\subsection{Addresses, IDs, and ports on real hardware}
+\begin{table}[H]
+\centering\footnotesize\renewcommand{\arraystretch}{1.02}
+\begin{tabular}{@{}L{26mm}L{25mm}L{13mm}L{15mm}L{17mm}L{50mm}@{}}
+\toprule
+\thead{Device} & \thead{Wi-Fi IP} & \thead{MAV ID} & \thead{Pi SYSID} & \thead{UDP GCS} & \thead{Notes} \\
+\midrule
+Wi-Fi router / AP & \code{192.168.10.1} & --- & --- & --- & Dedicated isolated field LAN. \\
+GCS laptop & \code{192.168.10.2} & 255 & --- & :8000 TCP & \code{14550} UDP to Mission Planner. \\
+9-inch scout (1) & \code{192.168.10.11} & 1 & 201 & :14561 & 30\,m height, 6\,m/s, 20\,Ah. \\
+7-inch scout (2) & \code{192.168.10.12} & 2 & 202 & :14562 & 25\,m height, 6\,m/s, 20\,Ah. \\
+X8 carrier (3) & \code{192.168.10.13} & 3 & 203 & :14563 & 20\,m height, 8\,m/s, 30\,Ah. \\
+\bottomrule
+\end{tabular}
+\caption{Default network addresses and MAVLink IDs in \code{config/drone\_*.yaml}. Leave \code{wifi\_ip: null} only if your field router assigns DHCP addresses.}
+\end{table}
+
+Each drone opens two WebSocket connections to the GCS laptop on TCP port~\code{8000}:
+\begin{itemize}
+  \item \code{ws://192.168.10.2:8000/ws/control/<drone>}: numbered binary control \& status messages (plus initial JSON setup), redundant with LoRa.
+  \item \code{ws://192.168.10.2:8000/ws/media/<drone>}: live video frames and detection/proof JPEGs.
+\end{itemize}
+When Wi-Fi drops, \code{gcs/mission\_planner\_bridge.py} forwards a minimal one-way MAVLink stream from
+LoRa status packets to Mission Planner on \code{UDP 14550}. When Wi-Fi is up, \code{mavlink-routerd}
+sends full MAVLink directly to Mission Planner (also one-way---Mission Planner never sends commands back).
+
+\subsection{Pixhawk parameters checked during Upload}
+The GCS verifies these ArduPilot parameters automatically on every \textbf{Upload} (from \code{gcs/mavlink\_link.py} and \code{Documents/DRONES.md}):
+
+\begin{table}[H]
+\centering\scriptsize\renewcommand{\arraystretch}{1.05}
+\begin{tabularx}{\linewidth}{@{}L{48mm}L{29mm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+\thead{Parameter (or alias)} & \thead{Expected} & \thead{Why} \\
+\midrule
+\code{MAV\_SYSID} / \code{SYSID\_THISMAV} & 1, 2, or 3 & Unique vehicle ID per drone. \\
+\code{MAV\_GCS\_SYSID} / \code{SYSID\_MYGCS} & 201, 202, or 203 & Only the Pi's heartbeat counts for \code{FS\_GCS}. \\
+\code{FS\_GCS\_ENABLE} / \code{TIMEOUT} & 1 / 5.0\,s & Return home if the Pi stops speaking for 5\,s. \\
+\code{FS\_OPTIONS} & 13 & Continue Auto/Guided on RC loss; never interrupt landing. \\
+\code{RTL\_ALT} / \code{RTL\_ALT\_FINAL} & 30/25/20\,m / 0 & Preserves altitude bands and lands instead of hovering. \\
+\code{BATT\_LOW\_MAH} / \code{CRT\_MAH} & 20\% / 10\% of pack & 4000/2000\,mAh scouts, 6000/3000\,mAh X8. \\
+\code{BATT\_LOW\_VOLT} / \code{CRT\_VOLT} & 19.5\,V / 18.0\,V & Voltage backup failsafe (\code{BATT\_FS\_LOW\_ACT=2} RTL, \code{BATT\_FS\_CRT\_ACT=1} Land). \\
+\code{FENCE\_ENABLE} / \code{TYPE} / \code{ACTION} & 1 / bit 4 / 1 & Polygon geofence enabled; action is RTL. \\
+\code{PLND\_ENABLED} / \code{TYPE} / \code{STRICT} / \code{RET\_MAX} & 1 / 1 / 1 / 2 & Precision landing enabled (MAVLink), strict, max 2 retries (all drones). \\
+\code{WPNAV\_SPEED} / \code{WP\_SPD} (X8 only) & \code{speed\_mps}$\times$100 / \code{speed\_mps} & 800\,cm/s (8\,m/s) default; written by the GCS at Upload. \\
+\code{AUTO\_OPTIONS} (scouts only) & 3 & Allows arm and takeoff directly in Auto mode. \\
+\bottomrule
+\end{tabularx}
+\caption{Parameters checked on the Pixhawk when pressing Upload in the GCS.}
+\end{table}
+}
+
+% ---------------------------------------------------------------------------
+% SECTION 5
+% ---------------------------------------------------------------------------
+\clearpage
+\section{How Programs Link With the Translation Layers (Simulation)}
+
+The simulation runs the \textbf{same} \code{drone.main}, \textbf{same} \code{gcs.main},
+\textbf{same} Electron app, and \textbf{same} Rotor binary as real hardware. Only the physical
+cables, air, webcam, Pixhawk, and kit stepper are replaced by tiny adapter processes in
+\code{sim/layers/} and \code{sim/stub/}.
+
+\begin{figure}[H]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[node distance=8mm and 10mm]
+  % Column 1: Virtual world & SITL
+  \node[simbox, minimum width=30mm, minimum height=13mm] (gz) {\textbf{Gazebo Harmonic}\\3 Iris models\\\code{/droneN/camera}\\8\,Hz, 640$\times$360 RGB};
+  \node[simbox, below=14mm of gz, minimum width=30mm, minimum height=13mm] (sitl) {\textbf{ArduCopter SITL}\\instance $N-1$\\TCP \code{5760+10(N-1)}\\FDM \code{9002+10(N-1)}};
+
+  % Column 2: Hardware adapters
+  \node[simbox, right=12mm of gz, minimum width=27mm, minimum height=12mm] (lcam) {\textbf{Webcam layer}\\HTTP MJPEG\\\code{:900N} (1280$\times$720)};
+  \node[simbox, right=12mm of sitl, minimum width=27mm, minimum height=12mm] (ltel) {\textbf{TELEM2 layer}\\TCP relay\\\code{:1576N}};
+
+  % Column 3: Virtual Pi (unmodified programs)
+  \node[hwbox, right=12mm of lcam, minimum width=29mm, minimum height=12mm] (vapp) {\textbf{\code{drone.main} N}\\+ \code{sim/stub}\\(clock + kit drop)};
+  \node[hwbox, right=12mm of ltel, minimum width=29mm, minimum height=12mm] (vrot) {\textbf{Rotor N}\\HTTP \code{:873N}\\(\code{mavlink-routerd})};
+
+  % Column 4: Transport layers
+  \node[simbox, right=12mm of vapp, minimum width=28mm, minimum height=12mm] (lwifi) {\textbf{Wi-Fi layers}\\TCP \code{800N$\to$18000}\\UDP \code{2456N$\to$3456N}\\\code{faults.yaml}};
+  \node[simbox, right=12mm of vrot, minimum width=28mm, minimum height=12mm] (llora) {\textbf{LoRa air + boards}\\\code{/tmp/nidar/loraN}\\TCP \code{:19100}\\\code{faults.yaml}};
+
+  % Column 5: Windows Host
+  \node[hwbox, right=22mm of $(lwifi.east)!0.5!(llora.east)$, minimum width=30mm, minimum height=18mm] (wgcs) {\textbf{Desktop GCS}\\(Windows host)\\\code{--profile=}\\\code{sim/desktop.json}\\\code{config\_lan/}\\:8000 / :1456N};
+  \node[box, above=12mm of wgcs, minimum width=30mm, minimum height=10mm] (wmp) {\textbf{Mission Planner}\\UDP \code{14550}\\(one-way)};
+
+  \begin{scope}[on background layer]
+    \node[groupbox, fit=(gz)(sitl)(lcam)(ltel)(vapp)(vrot)(lwifi)(llora), label={[font=\scriptsize\bfseries,color=simcol]above:WSL2 (Ubuntu 24.04)}] (wslgrp) {};
+    \node[groupbox, fit=(wmp)(wgcs), label={[font=\scriptsize\bfseries,color=scouta]above:Windows Host}] (wingrp) {};
+  \end{scope}
+
+  % Connections inside WSL
+  \draw[bilink] (gz) -- node[lbl, left]{FDM\\UDP} (sitl);
+  \draw[link] (gz) -- node[lbl, above]{gz topic} (lcam);
+  \draw[bilink] (sitl) -- node[lbl, above]{TCP} (ltel);
+  \draw[bilink] (ltel) -- node[lbl, above]{TCP} (vrot);
+  \draw[link] (lcam) -- node[lbl, above]{HTTP} (vapp);
+  \draw[bilink] (vrot) -- node[lbl, right]{UDP \code{1454N}} (vapp);
+  \draw[wifilink] (vapp) -- (lwifi);
+  \draw[wifilink] (vrot.north east) -- (lwifi.south west);
+  \draw[loralink] (vapp.south east) -- (llora.north west);
+
+  % Connections WSL -> Windows
+  \draw[wifilink] (lwifi.east) -- node[lbl, above, pos=0.48]{TCP :8000\\UDP :1456N} ([yshift=4mm]wgcs.west);
+  \draw[loralink] (llora.east) -- node[lbl, below, pos=0.48]{socket://\\:19100} ([yshift=-4mm]wgcs.west);
+  \draw[oneway] (lwifi.north) |- node[lbl, above, pos=0.72]{UDP :14550} (wmp.west);
+\end{tikzpicture}%
+}
+\caption{Simulation wiring. Purple boxes are the \code{sim/layers/} translation adapters; blue boxes are the unmodified hardware programs.}
+\label{fig:sim}
+\end{figure}
+
+\subsection{Exact hardware-to-simulation replacement table}
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}L{27mm}L{44mm}L{46mm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+\thead{Link / Hardware} & \thead{Real hardware} & \thead{Simulation replacement} & \thead{File} \\
+\midrule
+Pixhawk FC & Cube/Pixhawk + ArduPilot & ArduCopter SITL (\code{N-1}, 200\,Hz) + Gazebo Iris & \code{sim/arducopter.py}, \code{sim/drones.py} \\
+TELEM2 cable & UART \code{/dev/ttyAMA2:921600} & TCP relay \code{127.0.0.1:1576N} $\to$ \code{5760+10(N-1)} & \code{sim/layers/relay.py} \\
+USB webcam & Device index \code{0} (720p) & Gazebo \code{/droneN/camera} $\to$ HTTP JPEG \code{:900N} & \code{sim/layers/webcam.py} \\
+Wi-Fi link & AP \code{192.168.10.1}, laptop \code{.2} & TCP \code{800N$\to$18000$\to$8000}, UDP \code{2456N$\to$3456N$\to$1456N} & \code{sim/layers/relay.py} \\
+Mission Planner & Router $\to$ \code{192.168.10.2:14550} & UDP \code{2455N$\to$3455N$\to$Windows:14550} & \code{sim/layers/relay.py} \\
+LoRa USB + air & 4$\times$ Heltec V3 + 866\,MHz RF & Virtual air + PTY \code{/tmp/nidar/loraN} + TCP \code{:19100} & \code{sim/layers/lora.py} \\
+GCS LoRa arg & \code{COM5} (USB serial) & \code{socket://127.0.0.1:19100} & \code{sim/desktop.json} \\
+X8 kit stepper & Real stepper driver & Print-only stub (\code{nidar\_release.py}) & \code{sim/stub/} \\
+Drone clock & GPS time from Pixhawk (\code{SYSTEM\_TIME}) for landing slots & Same \code{SYSTEM\_TIME} from SITL; shared run epoch for \code{time.time} & \code{sim/stub/} on \code{PYTHONPATH} \\
+Config folder & \code{config/} (\code{192.168.10.11--13}) & \code{sim/config\_lan/} (generated, \code{wifi\_ip: null}) & \code{sim/start.ps1}, \code{sim/desktop.json} \\
+\bottomrule
+\end{tabularx}
+\caption{One-to-one mapping between real hardware and simulation translation layers ($N \in \{1,2,3\}$).}
+\end{table}
+
+\subsection{Injecting faults live in simulation}
+Edit \code{sim/faults.yaml} \emph{while the simulation is running} to drop, delay, or corrupt Wi-Fi,
+TELEM2, or LoRa for any single drone and verify failsafes without touching code.
+
+\subsection{Optional: Connecting real Pis to the WSL simulator (LAN bridge)}
+To test real Raspberry~Pi hardware against the simulated Gazebo/SITL world over Wi-Fi, run
+\code{sim/lan\_bridge.py} on the simulation laptop (replace \code{<WSL\_IP>} with the current WSL2
+address from \code{wsl hostname -I}):
+\begin{lstlisting}
+.venv\Scripts\python -m sim.lan_bridge --wsl-ip <WSL_IP>
+\end{lstlisting}
+This forwards TCP ports \code{15761--15763}, \code{9001--9003}, \code{8001--8003},
+\code{19101--19103} and UDP ports \code{24561--24563}, \code{24551--24553} into WSL. Point a separate
+GCS laptop at the simulation laptop's LAN IP using \code{sim/desktop.local.json} (via
+\code{--profile=../sim/desktop.local.json}) with \code{loraPort} set to
+\code{socket://<SIM\_LAPTOP\_IP>:19100}.
+
+\note{The simulation uses Iris quadcopters as stand-ins for all three drones (there is no open X8 Gazebo model) and has \textbf{no rangefinder}---the X8 uses \code{GLOBAL\_POSITION\_INT.relative\_alt} relative to home, assuming flat ground. Gazebo runs CPU rendering (\code{llvmpipe}) at 640$\times$360, 8\,Hz, scaled to 1280$\times$720, to prevent WSL D3D12 memory leaks.}
+
+% ---------------------------------------------------------------------------
+% SECTION 6
+% ---------------------------------------------------------------------------
+\section{Runbook A: Running in Real Life (Actual Hardware)}
+
+\subsection{Pre-power checklist}
+\begin{itemize}
+  \item Propellers \textbf{off} during initial bench verification; attach all four Heltec LoRa \textbf{antennas} before powering any radio.
+  \item Verify \code{config/} on the laptop and all three Pis matches, including identical \code{shared/*.py} files, correct \code{MAV\_SYSID}/\code{MAV\_GCS\_SYSID}, calibrated battery current sensor, and real measured \code{battery\_pct\_per\_min}.
+  \item Confirm the field Wi-Fi AP (\code{192.168.10.1}) is powered and each device holds its expected IP (laptop \code{.2}, drones \code{.11/.12/.13}).
+  \item Load physical kits onto the X8 and note the exact count (1--10). Note remaining reserve kits at the base (total stock = 10).
+\end{itemize}
+
+\subsection{Startup sequence}
+\begin{enumerate}
+  \item \textbf{Power the field Wi-Fi AP}, plug the GCS Heltec LoRa board into the Windows laptop USB port, and note its COM port (e.g.\ \code{COM5}).
+  \item \textbf{Launch the Desktop GCS} (\code{RescueSwarm GCS.exe} or \code{npm --prefix desktop start}). Select your picture model, keep \textbf{LAN} checked, pick the COM port, leave \textbf{Configuration folder} on \textbf{Default}, and click \textbf{Launch GCS}.
+  \item (Optional) Open \textbf{Mission Planner} listening on UDP \code{14550} for a one-way backup view.
+  \item \textbf{Power each drone} (9-inch, 7-inch, X8). Wait for each Pi to boot and Rotor to come up.
+  \item \textbf{Open each Rotor dashboard} via SSH tunnel (\code{ssh -N -L 8730:127.0.0.1:8730 user@drone-host}), confirm the profile is active and healthy, and press \textbf{Start} on \code{nidar}.
+  \item \textbf{Verify links in the GCS:} confirm all three drones show \emph{LoRa ok}, \emph{Wi-Fi ok}, live video, GPS fix, and battery level.
+  \item \textbf{Plan, Upload, Start:} load your field KML, enter the exact \textbf{starting kits} loaded on the X8, click \textbf{Make plan}, click \textbf{Upload}, wait for all ready checks to clear, then step back and click \textbf{Start} (there is a 10\,s countdown warning before launch).
+  \item \textbf{During flight:} watch the GCS screen. Only approach the pad when the GCS says \emph{Safe to load} or \emph{Safe to approach} and the drone is confirmed disarmed. Never rely on silence to assume disarm.
+  \item \textbf{After landing:} confirm every drone reports disarmed, save/inspect \code{report.json} and pictures in the run folder, stop \code{nidar} in each Rotor dashboard, and power down drones before unplugging the GCS LoRa radio.
+\end{enumerate}
+
+% ---------------------------------------------------------------------------
+% SECTION 7
+% ---------------------------------------------------------------------------
+\section{Runbook B: Running in Simulation (WSL + Windows)}
+
+\subsection{One-time WSL simulation setup}
+Inside WSL2 (Ubuntu~24.04 with Gazebo Harmonic):
+\begin{lstlisting}
+python3 -m venv --system-site-packages ~/nidar-sim/env
+~/nidar-sim/env/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+~/nidar-sim/env/bin/pip install -r sim/requirements.txt
+mkdir -p ~/nidar-sim/models ~/nidar-sim/bin
+curl -fL "https://huggingface.co/alejp1998/AerialPerson-YOLO26/resolve/main/sweep/yolo26s/best.pt" \
+  -o ~/nidar-sim/models/yolo26s-aerialperson.pt
+\end{lstlisting}
+Also install \code{ardupilot\_gazebo} models/plugin under \code{\textasciitilde/addc-sim/ardupilot\_gazebo/\{models,build\}},
+and place Linux executables for ArduCopter SITL and Rotor in \code{\textasciitilde/nidar-sim/bin/\{arducopter,rotor\}}.
+Set up the Windows GCS environment once first (Section~3.1).
+
+\subsection{Starting and stopping a simulated mission}
+Close any previously running GCS window first. From the \code{NIDAR} root in PowerShell:
+\begin{lstlisting}
+sim\start.ps1                 # full stack: Gazebo, 3 SITLs, layers, 3 Rotors, GCS, Mission Planner
+sim\start.ps1 -NoPlanner      # skip Mission Planner
+sim\start.ps1 -NoWindow       # headless Gazebo (saves CPU/RAM; simulation keeps running)
+\end{lstlisting}
+
+What \code{sim\textbackslash start.ps1} opens:
+\begin{itemize}
+  \item \textbf{Laptop window:} WSL tabs for \emph{Wi-Fi layer} and \emph{LoRa layer}, plus the Windows Desktop GCS launched with \code{--profile=..\textbackslash sim\textbackslash desktop.json} (so \code{loraPort} is \code{socket://127.0.0.1:19100} and config is \code{sim/config\_lan/}, generated from \code{config/} with \code{wifi\_ip: null}).
+  \item \textbf{Three drone windows (9-inch, 7-inch, X8):} each has 6 tabs --- \emph{Rotor + drone program}, \emph{ArduCopter}, \emph{TELEM2}, \emph{Webcam}, \emph{Wi-Fi}, and \emph{LoRa}. Closing one drone window simulates instant power loss.
+  \item \textbf{Gazebo (hidden background + optional viewer window):} runs \code{sim/drones.py} to build \code{sim/world/flight.sdf} with the 3 Iris drones.
+\end{itemize}
+
+To view all three Rotor dashboards simultaneously without browser cookies signing each other out, open them on distinct hostnames/contexts:
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}L{30mm}L{52mm}L{66mm}@{}}
+\toprule
+\thead{Drone} & \thead{Rotor dashboard URL} & \thead{Why} \\
+\midrule
+Drone 1 (9-inch) & \code{http://localhost:8731} & Separate cookie jar from \code{127.0.0.1}. \\
+Drone 2 (7-inch) & \code{http://127.0.0.1:8732} & Separate from \code{localhost}. \\
+Drone 3 (X8) & \code{http://127.0.0.1:8733} (private window) & Avoids overwriting Drone 2's cookie. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Inside the GCS: click \textbf{Launch GCS}, load \code{sim/field\_vit.kml}, enter starting kits, click
+\textbf{Make plan}, \textbf{Upload}, wait for ready checks, and click \textbf{Start}.
+
+To stop the simulation cleanly (leaves the GCS and Mission Planner open so you can inspect logs/reports):
+\begin{lstlisting}
+sim\stop.ps1
+\end{lstlisting}
+
+\subsection{Running automated tests}
+\begin{lstlisting}
+# Windows (GCS, drone logic, screen, browser tests)
+.venv\Scripts\python -m pytest -q tests
+
+# WSL (simulation translation layers)
+~/nidar-sim/env/bin/python -m pytest sim -q
+\end{lstlisting}
+
+% ---------------------------------------------------------------------------
+% SECTION 8
+% ---------------------------------------------------------------------------
+\section{Quick Troubleshooting}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}L{46mm}X@{}}
+\toprule
+\thead{Symptom} & \thead{Cause and fix} \\
+\midrule
+Ready check fails \code{program\_version} & A file in \code{shared/} differs between the laptop and a drone. Copy the exact same \code{shared/*.py} to all machines and restart \code{nidar}. \\
+GCS shows \emph{LoRa down} & Wrong COM port / \code{/dev/serial/by-id/...} path, mismatched baud or radio settings, or simulation running without \code{socket://127.0.0.1:19100}. Re-scan COM ports in the launcher. \\
+GCS shows \emph{Wi-Fi down} (all drones) & Check \textbf{Accept drones over LAN} is on, firewall permits TCP \code{8000} and UDP \code{14561--14563}, and \code{wifi\_ip} matches the real IP (or set \code{null} for DHCP). \\
+\emph{Program nidar exited. Restart manually.} & Expected when \code{drone.main} is killed outside Rotor. Press \textbf{Start} on that drone's Rotor dashboard (or \code{rotor start}). \\
+\emph{Port 8000 is already in use} & An older GCS instance is still running. Close it from Task Manager or pick another port (and match \code{--port} on drones). \\
+\code{invalid URL, protocol 'socket'} & Older frozen backend missing \code{serial.urlhandler.protocol\_socket}. Rebuild with the current \code{desktop/backend.spec} via \code{desktop\textbackslash build.ps1}. \\
+Launcher opens on old hardware settings & Check whether \code{desktop-config.json} kept a simulation path. Clear \textbf{Config folder} back to \textbf{Default} and select your COM port. \\
+Simulated mission feels sluggish & Use \code{sim\textbackslash start.ps1 -NoWindow} to close the Gazebo viewer, or close Mission Planner with \code{-NoPlanner}. \\
+One Rotor login signs out another & Browsers share cookies per hostname regardless of port. Use \code{localhost:8731}, \code{127.0.0.1:8732}, and a private window for \code{127.0.0.1:8733}. \\
+Electron exits immediately from a terminal & Some developer shells set \code{ELECTRON\_RUN\_AS\_NODE=1}. Clear that environment variable before launching \code{RescueSwarm GCS.exe}. \\
+Ready check says \emph{camera not working} & Camera is unplugged, failed to open (reopened after 2\,s of failed reads), or returning the wrong picture size. Check that frames match \code{camera.width}$\times$\code{height} in \code{config/drone\_*.yaml} (default \code{1280}$\times$\code{720}). \\
+Ready check says \emph{no GPS} & GPS fix is below 3D, or the Pixhawk has not sent a valid GPS time (\code{SYSTEM\_TIME}) yet. Wait outdoors for a 3D fix and valid GPS time; the Pi re-requests \code{SYSTEM\_TIME} every second. \\
+\bottomrule
+\end{tabularx}
+\caption{Fast fixes for the most common hardware and simulation issues.}
+\end{table}
+
+\vfill
+\callout{infobg}{infobd}{%
+\textbf{\color{ink}Safety reminder.}
+Always perform a complete bench check (props off, geofence verified, \code{program\_version} matching,
+both links passing, \code{Land all now} tested) before any outdoor flight. Never assume a silent drone
+is disarmed. Physical board validation, real X8 payload limits for loads above 5 kits, and real
+rangefinder/optical-flow tuning must be completed on hardware before competition flight.
+}
+
+\end{document}

@@ -93,8 +93,13 @@ class LivePlanFakeRuntime:
             "up": {d: self._up(d, now) for d in self.drones},
             "safe_to_load": self.safe_to_load,
             "kits_at_base": 7,
+            "x8_route": {"now": ["1-01"] if "1-01" in self.state["survivors"] else [], "later": []},
             "safe_to_approach": ["2"],
             "can_launch": ["2"] if self.state["stage"] == "Running" else [],
+            "blocked": {
+                **{name: {"1": [], "2": ["it is not flying"], "3": []} for name in ("pause", "land", "resume", "restart")},
+                "continue": ["nothing is left to do"], "new_mission": [],
+            },
         }
 
     def report(self) -> dict[str, Any] | None:
@@ -114,7 +119,10 @@ class LivePlanFakeRuntime:
                 "tries": 0, "active_list": None, "not_found_at": None,
                 "delivered_at": None, "kit": False, "proofs": [],
             }
-            self.state["survivors"]["2-36"] = {**self.state["survivors"]["1-01"], "id": "2-36", "status": "Doubtful"}
+            self.state["survivors"]["2-36"] = {
+                **self.state["survivors"]["1-01"],
+                "id": "2-36", "status": "Doubtful", "job": "Open", "last_failure": None, "number": 1, "rejected": True,
+            }
             self.state["x8"]["sent"] = [{"id": "1-01", "x": 45.0, "y": 110.0}]
             self.state["messages"].append({"time": time.time(), "text": "Mission started"})
         elif name == "plan":
@@ -128,6 +136,10 @@ class LivePlanFakeRuntime:
             self.state["stage"] = "Emergency"
         elif name == "return_all":
             self.state["stage"] = "Finishing"
+        elif name in ("pause", "resume"):
+            for d in [data["drone"]] if data.get("drone") else "123":
+                self.state["drones"][d]["paused"] = "hover" if name == "pause" else None
+                self.state["drones"][d]["heard_at"] = time.time()
         return None
 
     async def video(self, drone: str) -> None:
@@ -184,6 +196,12 @@ def test_headless_chromium_setup_flight_map_and_hold_cancel(tmp_path: Path):
 
             page.goto(f"http://127.0.0.1:{port}/", wait_until="domcontentloaded")
             page.wait_for_selector(".app.page-Setup")
+            theme = lambda: page.evaluate("document.documentElement.dataset.theme")
+            assert theme() == "dark"
+            page.get_by_role("button", name="Use the light theme").click()
+            page.reload()
+            page.wait_for_selector(".app.page-Setup")
+            assert theme() == "light"  # remembered
 
             # 1. Setup page shows Ready stage, visible Leaflet map with layers, and spec settings
             assert page.locator(".bar dd").nth(0).text_content() == "Ready"
@@ -241,6 +259,7 @@ def test_headless_chromium_setup_flight_map_and_hold_cancel(tmp_path: Path):
             flight_map_box = page.locator(".map-box").bounding_box()
             assert flight_map_box is not None and flight_map_box["width"] > 400 and flight_map_box["height"] > 300
             page.wait_for_selector(".survivor-mark")
+            assert page.locator(".route.now").count() == 1  # also when the X8 is still on the pad
             page.wait_for_selector(".drone-mark")
 
             # All 3 drone cards visible with live status and link badges
@@ -255,9 +274,18 @@ def test_headless_chromium_setup_flight_map_and_hold_cancel(tmp_path: Path):
             # Survivor card and message log populated
             assert "Node 1" in page.locator(".found").inner_text()
             assert "1-01" not in page.locator(".found").inner_text()
+            assert "2-36" not in page.locator(".found").inner_text()
+            assert "Rejected node 1" in page.locator(".found").inner_text()
+            assert "The laptop sees no person. The X8 looks here last." in page.locator(".found").inner_text()
+            assert "Node undefined" not in page.locator(".found").inner_text()
+            assert "1 confirmed · 1 rejected" in page.locator(".found .pane-head").inner_text()
+            page.wait_for_function("document.querySelectorAll('.bar dd')[2].textContent === '1'")  # the number counts up
             assert "Lost sight of person. Retry queued" in page.locator(".found").inner_text()
-            assert page.locator(".surv-card").count() == 1
-            assert page.locator(".survivor-mark").count() == 1
+            assert page.locator(".surv-card").count() == 2
+            assert page.locator(".surv-card.unsure").count() == 1
+            assert page.locator(".survivor-mark").count() == 2
+            assert page.locator(".survivor-mark.unsure").count() == 1
+            assert "NaN" not in page.locator(".map-box").inner_text()
             assert "Mission started" in page.locator(".messages").inner_text()
 
             # Settings locked after Start
@@ -304,6 +332,21 @@ def test_headless_chromium_setup_flight_map_and_hold_cancel(tmp_path: Path):
             assert ("kits_loaded", {"added": 6}) in rt.actions
 
             # 4. Hold 2 s emergency button: short press cancels cleanly; full 2 s triggers land_all
+            page.screenshot(path=tmp_path / "flight.png")
+            page.get_by_role("button", name="Pause all").click()
+            page.wait_for_function("document.querySelector('.bar dd').textContent === 'Paused'")
+            assert "Paused on the ground" in page.locator(".drone-card").nth(1).inner_text()
+            page.locator(".drone-card").nth(0).get_by_role("button", name="Resume").click()
+            page.wait_for_function("document.querySelector('.bar dd').textContent === 'Running'")
+            page.get_by_role("button", name="Resume all").click()
+            page.get_by_role("button", name="Resume all").wait_for(state="detached")
+            home = page.locator(".drone-card").nth(1).get_by_role("button", name="Bring home")
+            assert home.get_attribute("aria-disabled") == "true" and home.get_attribute("title") == "it is not flying"
+            page.locator(".drone-card").nth(2).get_by_role("button", name="Restart").click()
+            page.wait_for_timeout(150)
+            assert [a for a in rt.actions if a[0] in ("pause", "resume", "restart")] == [
+                ("pause", {}), ("resume", {"drone": "1"}), ("resume", {}), ("restart", {"drone": "3"})]
+
             hold_btn = page.locator("button.hold-button")
             hold_box = hold_btn.bounding_box()
             assert hold_box is not None
@@ -339,10 +382,18 @@ def test_headless_chromium_setup_flight_map_and_hold_cancel(tmp_path: Path):
             alert_text = page.locator(".report [role='alert']").inner_text()
             assert "9-inch scout" in alert_text and "X8 carrier" in alert_text
             summary = page.locator(".report").inner_text()
+            page.screenshot(path=tmp_path / "report.png")
+            assert "Continue is not possible: nothing is left to do." in summary
+            assert page.get_by_role("button", name="Continue mission").get_attribute("aria-disabled") == "true"
+            assert page.locator("button.hold-button", has_text="Hold to restart mission").is_visible()
             assert "1 of 1 survivors got a kit in 08:20" in summary
-            row = page.locator(".report tbody tr").inner_text()
+            assert "1 rejected" in summary
+            assert page.locator(".report tbody tr").count() == 2
+            row = page.locator(".report tbody tr").nth(0).inner_text()
             assert "Node 1" in row and "Delivered" in row and "Lost sight" not in row
             assert "-35.36" in row and "149.16" in row and "02:05" in row
+            unconfirmed_row = page.locator(".report tbody tr").nth(1).inner_text()
+            assert "Rejected node 1" in unconfirmed_row and "The laptop sees no person" in unconfirmed_row
             assert page.locator(".report tbody img").count() == 2
 
             browser.close()

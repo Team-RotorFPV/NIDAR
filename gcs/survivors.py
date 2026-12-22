@@ -12,10 +12,9 @@ from shared.geo import distance, is_inside
 
 OPEN_JOBS = ("Open", "Queued", "Active")
 REPORT_TIME_MATCH_S = 0.01  # packets round capture timestamps to milliseconds
-CROP_HALF_PX = 160
 YOLO_MATCH_MARGIN_PX = 1.0  # covers round(px), round(py) in packed person messages
 MAX_FULL_FRAME_BOX_FRAC = 0.25
-MAX_CROP_BOX_FRAC = 0.65
+ONE_PERSON_M = 1.5  # two boxes in one image this close are on one person
 
 
 def _is_number(value: Any) -> bool:
@@ -40,33 +39,23 @@ def _box_matches_target(
     *,
     margin_px: float,
     max_area_frac: float,
-    offset_xy: tuple[float, float] = (0.0, 0.0),
 ) -> list[float] | None:
     """Return full-image [x1, y1, x2, y2] if `box` is valid, not oversized, and overlaps (px, py)."""
     parsed = _valid_box(box)
     if parsed is None:
         return None
-    ox, oy = offset_xy
-    x1 = max(0.0, min(bounds_w, parsed[0] - ox))
-    y1 = max(0.0, min(bounds_h, parsed[1] - oy))
-    x2 = max(0.0, min(bounds_w, parsed[2] - ox))
-    y2 = max(0.0, min(bounds_h, parsed[3] - oy))
+    x1 = max(0.0, min(bounds_w, parsed[0]))
+    y1 = max(0.0, min(bounds_h, parsed[1]))
+    x2 = max(0.0, min(bounds_w, parsed[2]))
+    y2 = max(0.0, min(bounds_h, parsed[3]))
     if x2 <= x1 or y2 <= y1:
         return None
-    if bounds_w >= 200 and bounds_h >= 200 and (x2 - x1) * (y2 - y1) > bounds_w * bounds_h * max_area_frac:
+    if (x2 - x1) * (y2 - y1) > bounds_w * bounds_h * max_area_frac:
         return None
-    full = [x1 + ox, y1 + oy, x2 + ox, y2 + oy]
+    full = [x1, y1, x2, y2]
     if not (full[0] - margin_px <= px <= full[2] + margin_px and full[1] - margin_px <= py <= full[3] + margin_px):
         return None
     return full
-
-
-def _crop_around(image: Any, px: float, py: float, half_px: int = CROP_HALF_PX) -> tuple[Any, int, int]:
-    h, w = image.shape[:2]
-    cx, cy = round(px), round(py)
-    x1, x2 = max(0, cx - half_px), min(w, cx + half_px)
-    y1, y2 = max(0, cy - half_px), min(h, cy + half_px)
-    return image[y1:y2, x1:x2], x1, y1
 
 
 def _to_rows(value: Any) -> list[Any]:
@@ -98,7 +87,6 @@ def check_image(
 
     When `target=(px, py)` is provided:
     - models exposing `check_target` receive the full image with original (px, py)
-    - legacy `check` models receive a clamped local crop and returned boxes must overlap (px, py)
     - YOLO runs on the full image and only boxes overlapping (px, py) count
 
     Raises if the picture cannot be read or target is invalid. That is not the same as seeing nobody.
@@ -119,26 +107,6 @@ def check_image(
             raise ValueError(f"Target pixel ({px}, {py}) outside {w}x{h} image")
         if hasattr(model, "check_target"):
             return model.check_target(image, px, py, min_confidence)
-        if hasattr(model, "check"):  # legacy Qwen-style interface without check_target
-            crop, x1, y1 = _crop_around(image, px, py, CROP_HALF_PX)
-            ch, cw = crop.shape[:2]
-            result = model.check(crop, min_confidence)
-            matched = []
-            for box in result.get("boxes") or []:
-                shifted = [box[0] + x1, box[1] + y1, box[2] + x1, box[3] + y1] if isinstance(box, (list, tuple)) and len(box) == 4 and all(_is_number(v) for v in box) else box
-                hit = _box_matches_target(
-                    shifted, px, py, float(cw), float(ch),
-                    margin_px=YOLO_MATCH_MARGIN_PX, max_area_frac=MAX_CROP_BOX_FRAC,
-                    offset_xy=(float(x1), float(y1)),
-                )
-                if hit is not None:
-                    matched.append(hit)
-            person = bool(result.get("person")) and bool(matched)
-            return {
-                "person": person,
-                "confidence": float(result.get("confidence", 0.0)) if person else 0.0,
-                "boxes": matched,
-            }
         boxes = model.predict(image, classes=[0], conf=min_confidence, verbose=False)[0].boxes
         confs = _to_rows(boxes.conf)
         xyxy = _to_rows(boxes.xyxy)
@@ -162,10 +130,8 @@ def check_image(
             "confidence": max(matched_confs, default=0.0),
             "boxes": matched_boxes,
         }
-    if hasattr(model, "check_target") and not hasattr(model, "check"):
+    if hasattr(model, "check_target"):
         raise ValueError("Model requires target pixel coordinates")
-    if hasattr(model, "check"):  # Qwen
-        return model.check(image, min_confidence)
     boxes = model.predict(image, classes=[0], conf=min_confidence, verbose=False)[0].boxes
     confidences = [float(c) for c in boxes.conf]
     return {"person": bool(confidences), "confidence": max(confidences, default=0.0)}
@@ -200,6 +166,10 @@ class Survivors:
             number = self.state.data.get("next_node", 1)
             fields["node"] = number
             self.state.update({"next_node": number + 1})
+        elif status == "Doubtful" and not self.all[sid].get("number"):  # its own count, so the nodes stay 1, 2, 3
+            number = self.state.data.get("next_number", 1)
+            fields["number"] = number
+            self.state.update({"next_number": number + 1})
         self.state.update({"survivors": {sid: fields}})
 
     def set_job(self, sid: str, job: str, **fields: Any) -> None:
@@ -218,9 +188,9 @@ class Survivors:
         except ValueError as problem:
             self.state.note(now, f"Report {report['id']} ignored: {problem}")
             return None
+        self._record_report_pixel(report)  # also of a report near the pad: its picture may be the only one of this ID
         if not self.is_possible(position):
             return None
-        self._record_report_pixel(report)
 
         sighting = {
             "x": position[0], "y": position[1], "weight": sighting_weight(report, camera),
@@ -255,12 +225,16 @@ class Survivors:
         return is_inside([position], self.state["plan"]["boundary"]) and distance(position, PAD) > self.state.settings["near_pad_m"]
 
     def find_match(self, position: Sequence[float], images: list, before: float = float("inf")) -> dict[str, Any] | None:
-        """Nearest known survivor within 5 m. Two people in the same image are never the same survivor."""
+        """Nearest known survivor within 5 m. Two people in the same image are not the same survivor.
+
+        Only closer than ONE_PERSON_M they are, because the model can draw two boxes on one person.
+        """
         near = [
-            (distance(position, [s["x"], s["y"]]), s["id"])
+            (off, s["id"])
             for s in self.all.values()
-            if s["created_at"] < before and not any(
-                image in seen["images"] for seen in s["sightings"].values() for image in images
+            if s["created_at"] < before and (
+                (off := distance(position, [s["x"], s["y"]])) <= ONE_PERSON_M
+                or not any(image in seen["images"] for seen in s["sightings"].values() for image in images)
             )
         ]
         best = min(near, default=None)
@@ -321,10 +295,11 @@ class Survivors:
         return float(best["px"]), float(best["py"])
 
     def pending_checks(self) -> list[tuple[str, str, float, tuple[float, float]]]:
-        """Unchecked, non-failed pictures that already have a timestamp-matched report pixel."""
+        """Unchecked, non-failed pictures of survivors that already have a timestamp-matched report pixel."""
+        used = {rid for s in self.all.values() for rid in s["sightings"]}
         out: list[tuple[str, str, float, tuple[float, float]]] = []
         for report_id, rec in self.state["images"].items():
-            if rec.get("person") is not None or rec.get("failed"):
+            if report_id not in used or rec.get("person") is not None or rec.get("failed"):
                 continue
             items = rec.get("pending_pics")
             if items is None:
@@ -400,6 +375,18 @@ class Survivors:
         for sid, s in self.all.items():
             if s["status"] == "New":
                 self._judge(sid, now)
+        self._close_doubles(now)
+
+    def _close_doubles(self, now: float) -> None:
+        """The X8 gives no second kit within served_m of the last one, so it must not fly there again."""
+        served = [s for s in self.all.values() if s["kit"]]
+        for s in self.all.values():
+            if s["kit"] or s["job"] not in ("Open", "Queued", "NotFound"):
+                continue
+            other = next((o for o in served if distance([o["x"], o["y"]], [s["x"], s["y"]]) <= self.state.settings["served_m"]), None)
+            if other:
+                self.set_job(s["id"], "Delivered", delivered_at=now)
+                self.state.note(now, f"{self.label(s)} is the same person as {self.label(other)}, who has a kit")
 
     def _judge(self, sid: str, now: float) -> None:
         """Set New, Confirmed or Doubtful from the pictures of all its reports.
@@ -438,10 +425,14 @@ class Survivors:
         # A late picture counts only until the X8 is on its way
         if status != "Confirmed" and s["job"] not in ("Open", "Queued", "NotFound"):
             status = s["status"]
+        rejected = status == "Doubtful" and verdict is False
+        if rejected != s.get("rejected", False):
+            self.state.update({"survivors": {sid: {"rejected": rejected}}})
         if status != s["status"]:
             self.set_status(sid, status)
             suffix = f" ({reason})" if reason else ""
-            self.state.note(now, f"{self.label(sid)} is {status}{suffix}")
+            word = "rejected by the laptop" if rejected else "not confirmed" if status == "Doubtful" else status
+            self.state.note(now, f"{self.label(sid)} is {word}{suffix}")
         if s["job"] == "NotFound" and any(
             rid not in s.get("missed_reports", ()) and (self.state["images"].get(rid, {}).get("seen_at") or 0) > s["not_found_at"]
             for rid in s["sightings"]
@@ -467,7 +458,8 @@ class Survivors:
                 else:
                     self.state.note(now, f"X8 saw {self.all[i]['id']}, keeping unverified status {self.all[i]['status']}")
                 return i
-        self._create(sid, position, now, "Doubtful", report["drone"])
+        self._create(sid, position, now, "New", report["drone"])
+        self.set_status(sid, "Doubtful")
         self.state.update({"survivors": {sid: {"exact": True}}})
         self.state.note(now, f"Survivor {sid} found by the X8 (unverified)")
         return sid

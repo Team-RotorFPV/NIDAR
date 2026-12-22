@@ -14,6 +14,7 @@ MIN_MATCHES = 12
 MIN_INLIER_RATIO = 0.5
 STOP_GUIDE_M = 1.0
 MAX_GUIDE_M = 15.0
+HEIGHT_RATIO = 1.4  # matching fails when the scale differs too much
 MY_MINUTE_WINDOW_S = 10.0
 
 
@@ -77,33 +78,43 @@ def compare(
 class TakeoffGallery:
     """Stores takeoff reference pictures by height and links climb drift back to pad centre."""
 
-    def __init__(self, step_m: float = 2.0) -> None:
-        self.step_m = float(step_m)
+    def __init__(self) -> None:
         self.entries: list[dict[str, Any]] = []  # {height_m, image, offset_px: [dx, dy]}
+        self._linked = False
 
     def clear(self) -> None:
         self.entries.clear()
+        self._linked = False
 
     def save_takeoff_pictures(self, height_m: float, image: Any) -> bool:
-        """Save one reference frame per `step_m` altitude band while climbing."""
-        if height_m < STOP_GUIDE_M or height_m > MAX_GUIDE_M:
+        """Save a reference frame once height grows by at least `HEIGHT_RATIO` while climbing."""
+        if not STOP_GUIDE_M <= height_m <= MAX_GUIDE_M:
             return False
-        if self.entries and abs(height_m - self.entries[-1]["height_m"]) < self.step_m:
+        if self.entries and height_m < self.entries[-1]["height_m"] * HEIGHT_RATIO:
             return False
+        self._linked = False
         self.entries.append({"height_m": float(height_m), "image": image.copy(), "offset_px": [0.0, 0.0]})
         return True
 
     def link_takeoff_pictures(self) -> None:
         """Chain each higher frame back to the lowest frame so drift during climb is tracked."""
-        if len(self.entries) < 2:
+        if self._linked or len(self.entries) < 2:
             return
-        acc_x, acc_y = 0.0, 0.0
-        for prev, cur in zip(self.entries, self.entries[1:], strict=False):
+        self._linked = True
+        linked = [self.entries[0]]
+        linked[0]["offset_px"] = [0.0, 0.0]
+        for cur in self.entries[1:]:
+            prev = linked[-1]
             res = compare(cur["image"], prev["image"])
-            if res["ok"]:
-                acc_x += res["dx_px"]
-                acc_y += res["dy_px"]
-            cur["offset_px"] = [acc_x, acc_y]
+            if not res["ok"]:
+                continue
+            scale = prev["height_m"] / cur["height_m"]
+            cur["offset_px"] = [
+                prev["offset_px"][0] * scale + res["dx_px"],
+                prev["offset_px"][1] * scale + res["dy_px"],
+            ]
+            linked.append(cur)
+        self.entries = linked
 
     def pick_picture(self, height_m: float) -> dict[str, Any] | None:
         if not self.entries:
@@ -125,4 +136,5 @@ def guide_landing(
     res = compare(live, ref["image"])
     if not res["ok"]:
         return None
-    return res["dx_px"] + ref["offset_px"][0], res["dy_px"] + ref["offset_px"][1]
+    scale = ref["height_m"] / height_m
+    return res["dx_px"] + ref["offset_px"][0] * scale, res["dy_px"] + ref["offset_px"][1] * scale

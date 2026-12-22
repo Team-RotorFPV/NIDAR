@@ -1,6 +1,6 @@
 # RescueSwarm software design
 
-Version of 20 December 2026. Points still open are at the end. Only the mission simulator is written so far. What the mission must do is in [APPROACH.md](APPROACH.md). Drone numbers and Pixhawk settings are in [DRONES.md](DRONES.md). State machines, control flow and data flow are in [DIAGRAMS.md](DIAGRAMS.md), or open `diagrams.html` to see them drawn.
+Version of 20 December 2026 (updated to match the code in this checkout). Points still open are at the end. The GCS, drone program, shared modules, desktop launcher and simulator are written; hardware, flight and post-change simulator testing remain to be done. What the mission must do is in [APPROACH.md](../APPROACH.md). Drone numbers and Pixhawk settings are in [DRONES.md](DRONES.md). State machines, control flow and data flow are in [DIAGRAMS.md](DIAGRAMS.md), or open `diagrams.html` to see them drawn.
 
 The design has four parts:
 
@@ -20,7 +20,7 @@ After them, "How the parts work together" describes each behaviour from start to
 | GCS | Laptop | Python, with a browser screen in HTML and JavaScript | Yes |
 | Drone program | Computer on each drone | Python | Yes |
 | LoRa bridge | Each ESP32 LoRa board | C++ (Arduino) | Yes, small |
-| mavlink-router | Computer on each drone | Ready-made | No, only settings |
+| mavlink-router | Computer on each drone (run by Rotor) | Ready-made | No, only settings |
 | ArduPilot | Pixhawk | Ready-made | No, only settings |
 | Mission Planner | Laptop | Ready-made | No |
 
@@ -31,9 +31,17 @@ All three drones run the same drone program. A settings file on each drone says 
 ```text
 NIDAR/
 ├── APPROACH.md              the agreed mission steps
-├── SOFTWARE.md              this design
-├── DIAGRAMS.md              state machines and flows
-├── DRONES.md                drone specifications and Pixhawk settings
+├── README.md                laptop and desktop setup
+├── requirements-gcs.txt     pinned laptop packages
+├── requirements-drone.txt   pinned Pi packages (copied from laptop, to confirm on Pi)
+├── Documents/
+│   ├── SOFTWARE.md          this design
+│   ├── DIAGRAMS.md          state machines and flows
+│   ├── diagrams.html        rendered diagrams
+│   ├── DRONES.md            drone specifications and Pixhawk settings
+│   ├── GCS_CODE.md          GCS and shared function reference
+│   ├── GCS_REVIEW.md        GCS implementation review
+│   └── REVIEW.md            historical design review
 ├── shared/                  one copy on the laptop and one on every drone
 │   ├── messages.py
 │   ├── geo.py
@@ -53,6 +61,7 @@ NIDAR/
 │   ├── image_receiver.py
 │   ├── geotag.py
 │   ├── survivors.py
+│   ├── qwen_model.py        optional local Ollama picture model
 │   ├── dispatcher.py
 │   ├── pad.py               who may use the pad: launches, landings, loading
 │   ├── mission_state.py
@@ -60,10 +69,8 @@ NIDAR/
 │   ├── mission_planner_bridge.py
 │   └── screen/
 │       ├── server.py
-│       ├── index.html
-│       ├── app.js
-│       ├── style.css
-│       └── leaflet/         map library, stored locally
+│       ├── ui/              React and Vite source (bundles Leaflet)
+│       └── dist/            built UI served by server.py
 ├── drone/                   Pi on each drone
 │   ├── main.py              starts by itself at power-on
 │   ├── pixhawk.py
@@ -83,14 +90,12 @@ NIDAR/
 │   ├── drone_9inch.yaml
 │   ├── drone_7inch.yaml
 │   ├── drone_x8.yaml
-│   ├── mavlink-router.conf
-│   └── pixhawk/             ArduPilot settings for each drone
-├── models/                  trained detection models
+│   └── map.yaml
 ├── sim/
-│   ├── start.ps1            Gazebo, ArduCopter SITL, Rotor and desktop GCS
+│   ├── start.ps1            generates config_lan/, starts Gazebo, SITL, Rotor and GCS
+│   ├── config_lan/          generated from config/ with wifi_ip: null (gitignored)
 │   └── layers/              Wi-Fi, LoRa, TELEM2 and camera adapters
 ├── tests/
-├── missions/                KML files
 └── logs/                    one folder per run: log, state, pictures, report
 ```
 
@@ -101,10 +106,12 @@ NIDAR/
 | `shared/` | Full copy | Full copy |
 | `gcs/` | Yes | No |
 | `drone/` | No | Yes |
-| `config/`, `models/` | Yes | Yes |
+| `config/` | Yes | Yes |
+| `requirements-gcs.txt` | Yes | No |
+| `requirements-drone.txt` | No | Yes |
 | `lora/` | Loaded onto the ESP32 boards | |
 
-"Shared" means both sides use the same files, not that the files sit in one place. Each computer has its own copy and works without the other. The copies must be the same version, so at connection the GCS compares version numbers and the ready check fails if they differ.
+Models are kept outside Git. "Shared" means both sides use the same files, not that the files sit in one place. Each computer has its own copy and works without the other. The copies must be the same version, so at connection the GCS compares version numbers and the ready check fails if they differ.
 
 ## Who owns what
 
@@ -122,41 +129,43 @@ Python 3.12 on the laptop. Python 3.12 or newer on the Pi.
 
 | Library | Version | Laptop | Pi | Used for |
 |---|---|---|---|---|
-| pymavlink | 2.4 | Yes | Yes | Talking to the Pixhawk |
-| shapely | 2.x | Yes | | Geofence, sectors, strips |
+| pymavlink | 2.4.50 | Yes | Yes | Talking to the Pixhawk |
+| shapely | 2.2.0 | Yes | | Geofence, sectors, strips |
 | pyserial | 3.5 | Yes | Yes | LoRa board over USB |
-| PyYAML | 6.0 | Yes | Yes | Settings files |
-| numpy | 2.2 | Yes | Yes | Maths |
-| OpenCV | 4.12 | Yes | Yes | Camera, pictures, landing comparison |
-| FastAPI and uvicorn | current | Yes | | GCS screen |
-| websockets | current | Yes | Yes | Video and pictures over Wi-Fi |
-| Ultralytics | 8.4 or newer | Yes | | Bigger detection model, training, export |
-| ncnn | current | | Yes | Running YOLO26n |
-| pytest | current | Yes | | Automatic tests |
-| Leaflet | 1.9.4 | Yes | | Map in the browser |
+| PyYAML | 6.0.5 | Yes | Yes | Settings files |
+| numpy | 2.2.6 | Yes | Yes | Maths |
+| OpenCV (`opencv-python`) | 4.12.0.88 | Yes | Yes | Camera, pictures, landing comparison |
+| FastAPI and uvicorn | 0.168.3 / 0.58.0 | Yes | | GCS screen |
+| websockets | 17.4 | Yes | Yes | Video and pictures over Wi-Fi |
+| Ultralytics | 8.4.250 | Yes | Yes | Detection model on the Pi (`drone/detector.py`) and laptop YOLO verifier |
+| ncnn | 1.0.20261020 | | Yes | Ultralytics runs the exported detection model with it, 5 to 7 times faster than the `.pt` file |
+| pytest (plus httpx, playwright) | 9.2.0 | Yes | | Automatic tests |
+| Leaflet | 1.9.4 | Yes | | Map in the browser (bundled from `gcs/screen/ui/package.json`) |
 
-Exact versions are frozen in `requirements-gcs.txt` and `requirements-drone.txt` when coding starts, so every drone is identical. Reading the KML needs no extra library.
+The drones run `yolo26s-aerialperson` as two ncnn exports, because an export has one fixed input size: 640 x 384 for the scouts and 256 x 160 for the X8. Both sizes fit a 16:9 camera only. On a computer with `ultralytics`, `ncnn` and `pnnx`:
+
+    YOLO("yolo26s-aerialperson.pt").export(format="ncnn", imgsz=(384, 640))   # scouts, folder yolo26s-aerialperson-640_ncnn_model
+    YOLO("yolo26s-aerialperson.pt").export(format="ncnn", imgsz=(160, 256))   # X8, folder yolo26s-aerialperson-256_ncnn_model
+
+The export writes `yolo26s-aerialperson_ncnn_model` both times, so rename the first. The name must end in `_ncnn_model`. One picture takes 105 to 130 ms on a Pi 5 and 110 to 135 ms on the UNO Q. Those times use all four cores.
+
+`OMP_NUM_THREADS` in the Rotor manifest sets how many cores the vision process may use. ncnn ignores that setting by itself, so `drone/vision.py` pins the process to that many cores. Keep it at 2 on a Pi 5: four busy cores can brown out a 3 A supply.
+
+Laptop pins are in `requirements-gcs.txt`. The pins in `requirements-drone.txt` are copied from the laptop's versions (Windows `.venv`, Python 3.12.10) and still have to be confirmed on the Pi (ARM64 Linux), then kept identical on all three drones. Reading the KML needs no extra library.
 
 # Part 1: Shared files and connections
 
 ## Shared files
 
-| File | Function | What it does |
-|---|---|---|
-| `messages.py` | `pack(message)` | Turns a message into a few bytes for LoRa |
-| | `unpack(data)` | Turns the bytes back, and rejects damaged ones |
-| `geo.py` | `to_metres(lat, lon)` | Converts GPS into metres from the pad |
-| | `to_gps(x, y)` | Converts metres back into GPS |
-| | `distance(a, b)` | Distance between two points |
-| | `is_inside(path, fence)` | True if a whole path stays inside the fence. Used for every path we plan |
-| `links.py` | `send(message)` | Sends the same numbered message over LoRa and Wi-Fi |
-| | `receive()` | Returns each message once, whichever link brought it first |
-| | `queue_until_confirmed(message)` | Repeats until the other side confirms on either link |
-| | `both_lost()` | True only when neither link has worked for the time limit |
-| `lora_link.py` | `send(message)` | Sends to the LoRa board over USB |
-| | `receive()` | Returns any message that has arrived |
-| `camera_math.py` | `pixel_to_metres(x, y, height, tilt)` | How far right and ahead a point in the image is. Used by the GCS for geotags and by the X8 for centring |
-| `settings.py` | `load_settings(file)` | Reads heights, speeds, limits and drone numbers |
+Function-level details are in [GCS_CODE.md](GCS_CODE.md).
+
+- `messages.py`: packs and unpacks compact binary messages with checksums for LoRa and Wi-Fi.
+- `geo.py`: converts GPS to/from metres from the pad origin, measures distance, and checks that whole paths stay inside the fence.
+- `links.py`: sends numbered messages over both links, deduplicates, repeats until confirmed, and tracks two-way link loss.
+- `lora_link.py`: USB serial link to the LoRa board with COBS framing.
+- `camera_math.py`: maps image pixels to ground metres (right, ahead) using height and tilt, for GCS geotags and X8 centring.
+- `settings.py`: loads YAML mission and drone configuration files.
+- `logger.py`: writes events and commands to a JSONL log file.
 
 ## Connections
 
@@ -200,73 +209,29 @@ Nothing in this loop may wait. "Wait for confirmation" means: queue the message,
 
 Mission stages: Setup, Planned, Uploaded, Ready, Running, Finishing, Emergency, Done, and Recovering after a restart. Tracking drones, controlling the pad and saving results run in all of them.
 
-## Files and functions
+The Pi asks the Pixhawk every second for `GLOBAL_POSITION_INT` and `ATTITUDE` at 20 Hz (`drone/pixhawk.py`, `POSE_INTERVAL_US = 50000`), so pictures are placed with a fresh position and the GCS's 2 Hz request cannot slow them down. Over Wi-Fi these messages also reach the GCS; they never go over LoRa.
 
-| File | Function | What it does |
-|---|---|---|
-| `desktop/main.js` | `spawnBackend()` | Starts `main.py` and restarts it after a crash, so the operator does not have to |
-| `main.py` | `main()` | Starts everything and runs the loop |
-| | `recover()` | After a restart: asks every drone for its full state before giving any order |
-| `kml_loader.py` | `load_kml(file)` | Reads the boundary points |
-| | `check_boundary(boundary, pad)` | Checks it is closed, about 10 ha, and contains the pad |
-| `planner.py` | `make_geofence(boundary)` | Shrinks the boundary by about 3 m |
-| | `split_sectors(boundary, pad)` | Cuts the area into two equal halves through the pad |
-| | `make_strips(sector)` | Makes numbered strips 19 m apart, at the best angle, ending 5 m inside the boundary |
-| | `strips_to_mission(strips, height, speed)` | Builds one complete Auto mission: take off, set speed, this scout's strips, hover, then the other sector's strips. It is saved on the Pixhawk, which flies it without any link |
-| | `setup_data()` | Pad origin, strip table, heights, limits and program version, with a check code. Sent to every Pi |
-| `mavlink_link.py` | `connect(drone)` | Opens the Wi-Fi connection to one drone |
-| | `read_status(drone)` | Position, battery, mode and errors |
-| | `clear_old_plans(drone)` | Deletes the old fence and mission |
-| | `upload_fence(drone, fence)` | Sends the geofence |
-| | `upload_mission(drone, mission)` | Sends the strips |
-| | `verify(drone, fence, mission)` | Reads both back and compares, and compares the check code of the setup data |
-| | `check_settings(drone)` | Checks the Pixhawk settings in DRONES.md |
-| `mission_state.py` | `update(change)` | Keeps the state of drones, strips and survivors |
-| | `save()` and `load()` | Writes it to a new file and then swaps it in, so a crash never leaves half a file |
-| `mission_control.py` | `ready_check()` | Checks every item for each drone. Unlocks Start when at least one scout is ready |
-| | `start_mission()` | Starts the mission clock and launches the scouts in order |
-| | `launch(drone)` | Sends "launch" and follows the drone through the launch states |
-| | `has_left_pad(drone)` | True once the drone is at full height and at least 15 m from the pad |
-| | `launch_result(drone)` | Clear, not launched, or unknown. Unknown blocks the pad for 60 s |
-| | `late_launch(drone)` | Checks a fixed drone again, gives it the strips still left, and launches it |
-| | `time_left(drone)` | Time until this drone must be at its waiting point, at 26:00 |
-| | `finish_mission()` | Sends everyone home when the work is done |
-| | `return_all()` and `land_all_now()` | The emergency commands |
-| `radio_schedule.py` | `poll_drones()` | Asks each drone in turn over LoRa |
-| | `check_lost(drone)` | Marks a drone as lost only when it answers on neither link |
-| `strip_manager.py` | `mark_strip(number, status)` | Waiting, flying or done |
-| | `help_other_scout(helper)` | Picks the farthest strip that is free or can be taken |
-| | `send_list(scout)` | Sends a scout its complete list of strip numbers with a new plan number |
-| | `check_plan(scout)` | Compares the plan number in the scout's status with the one sent, and only then changes who owns a strip |
-| | `free_strips(drone)` | Frees all unfinished strips of a scout that landed or was lost |
-| | `enough_battery(drone, strip)` | Checks it can fly the strip and still return |
-| `image_receiver.py` | `receive_images()` | Saves detection and proof pictures |
-| | `show_video(drone)` | Passes the live video to the screen |
-| `geotag.py` | `report_position(report)` | Works out where the person is |
-| `survivors.py` | `add_report(report)` | Main entry for every detection |
-| | `is_possible(position)` | Rejects points outside the area or near the pad |
-| | `check_image(image)` | Runs a bigger detection model |
-| | `find_match(position)` | Finds a survivor already known within about 5 m |
-| | `merge(survivor, report)` | Joins a repeat sighting and improves the position |
-| | `set_status(id, status)` | How sure we are: New, Confirmed or Doubtful |
-| | `set_job(id, job)` | Where the kit is: Open, Queued, Active, Delivered, NotFound or Unknown |
-| | `add_extra_person(report)` | Adds someone the X8 saw who was not on the list |
-| | `set_final_position(id, gps)` | Uses the X8's position once it is centred |
-| `dispatcher.py` | `decide()` | Runs whenever something changes, and picks the X8's next action |
-| | `send_targets(list)` | Sends the next 3 targets with a list number |
-| | `kits_loaded()` | Called by the "Loaded, launch" button after a reload |
-| | `best_route(x8, survivors)` | Shortest route, doubtful ones last |
-| | `should_switch(old, new)` | Changes target only if it saves enough distance |
-| | `needs_reload(kits, waiting)` | Decides when to go back to the pad |
-| | `hover_or_return(waiting_time)` | Applies the hover limit |
-| | `can_reach_and_return(target)` | Checks battery, kits and time. Runs for every target before it is sent |
-| `pad.py` | `take(drone, why)` and `free()` | One user at a time: launching, landing or loading |
-| | `next_to_land()` | X8 first, then lowest battery |
-| | `safe_to_load()` | True if the X8 is disarmed and no scout is due within 2 minutes |
-| | `block(drone)` | A Pixhawk is returning by itself: sounds the alarm if someone is loading, and tells a drone above 10 m to hold |
-| | `lost_minute(drone)` | Keeps a lost drone's landing minute free |
-| `mission_planner_bridge.py` | `forward(status)` | Feeds LoRa status to Mission Planner if Wi-Fi drops |
-| `screen/server.py` | `run_screen()` | Serves the map, video and status page |
+## Files and modules
+
+Function-level details for every GCS module are in [GCS_CODE.md](GCS_CODE.md).
+
+- `desktop/main.js`: Electron launcher that starts `gcs/main.py` and restarts it after a crash.
+- `main.py`: connects links, Pixhawks, screen, and picture model; runs the mission loop and recovers state after restart.
+- `kml_loader.py`: reads and checks the KML boundary (closed, about 10 ha, contains the pad).
+- `planner.py`: shrinks the boundary into the geofence, cuts equal sectors through the pad, builds 19 m lawnmower strips and Auto missions, and packages setup data with a checksum.
+- `mavlink_link.py`: opens MAVLink 2 links, reads status, clears/uploads/reads back fence and mission, and checks Pixhawk parameters (including `PLND_*` on every drone and `WPNAV_SPEED` on the X8).
+- `mission_state.py`: holds drones, strips, and survivors, saving atomically to disk before anything acts on a change.
+- `mission_control.py`: runs ready checks (Start unlocks when at least one scout is ready), launches, late launch, retries, recovery, deadlines (26:00), and emergency commands.
+- `radio_schedule.py`: polls each drone in turn over LoRa (aborts first).
+- `strip_manager.py`: tracks strip states, sends numbered strip lists, confirms handovers only via the scout's reported plan number, frees strips of lost/landed scouts, and checks battery before assigning help.
+- `image_receiver.py`: receives detection and proof pictures and streams live video over WebSocket.
+- `geotag.py`: computes ground positions and centre-weighted sighting weights for scout reports.
+- `survivors.py`: validates and merges reports (within 5 m, never two people from the same frame), tracks certainty and kit state, and runs the laptop picture model.
+- `qwen_model.py`: local Ollama vision-language model option for checking reported spots. It says person only if three crops, 16 pixels apart, all show one.
+- `dispatcher.py`: plans the X8's shortest fenced route, manages reload/hover decisions, checks battery and time, and sends Doubtful survivors last.
+- `pad.py`: allows one user at a time (launching, landing with X8 first then lowest battery, loading), raises the alarm if a drone returns during loading, and reserves lost drones' landing minutes.
+- `mission_planner_bridge.py`: forwards LoRa status to Mission Planner when Wi-Fi drops.
+- `screen/server.py`: FastAPI server serving the built UI (`gcs/screen/dist/`), media streams, and actions.
 
 ## Starting and using it
 
@@ -296,7 +261,7 @@ Settings, locked after Start: heights, speed, strip overlap, geofence margin, ho
 
 Flight page:
 
-- Map: boundary, geofence, sectors, strips coloured by status, drones, survivors, X8 route.
+- Map: boundary, geofence, sectors, strips coloured by status, drones, survivors, and always the X8 route: the way it flies now or would fly next, and thinner everyone who waits for a later trip.
 - Live video from all three drones, always visible.
 - One card per drone: state, battery, height, mode, LoRa, Wi-Fi, current strip or target, kits left, last error.
 - Survivor list: number, picture, status, position.
@@ -307,12 +272,19 @@ Buttons during flight:
 
 | Button | When it shows | What it does |
 |---|---|---|
+| Pause, Resume | Always, for one drone or all | It flies to its waiting point and hovers, then goes on with its work. The X8 finishes a delivery first. A paused drone lands when its battery is needed for the landing |
+| Bring home | Always, for one drone | It lands and keeps out of the mission until Resume |
+| Restart | Always, for one landed drone | A scout flies the strips it has left, or its whole sector again if none is. The X8 goes to everyone without a kit |
+| Continue mission | Always, works after the end | The strips and people that are left. The mission clock keeps running |
+| Restart mission | Always, works after the end, or when only a lost drone is missing and you see it on the ground | The same plan from the start with a new clock. The old report stays as `report-N.json` |
 | Return all | Always | Every drone comes back and lands in turn |
 | Land all now | Always, hold for 2 s | Every drone lands where it is. For emergencies only |
 | Launch | Only on a drone that has been fixed | Late launch with countdown |
 | Loaded, launch | Only after "Safe to load" | Sets kits to 5 and launches with countdown |
 
 The screen says "Safe to approach" only when the drone itself reported that it is disarmed. If a drone has to come back while someone is loading, it shows "LEAVE THE PAD" in red with a sound.
+
+A button that is not possible now stays on the screen and says why.
 
 There is no button to move a drone, add a survivor, change a strip or drop a kit. Those would count as manual input.
 
@@ -334,59 +306,20 @@ Control tells vision which job to do: idle, save takeoff pictures, detect, centr
 
 The drone states are in DIAGRAMS.md, 2.3 for scouts and 2.4 for the X8. The current state is part of every status message.
 
-## Files and functions
+## Files and modules
 
-| File | Function | What it does |
-|---|---|---|
-| `main.py` | `main()` | Reads the role and starts the scout or X8 part |
-| | `find_state()` | At start, works out from the Pixhawk whether the drone is on the ground, searching, waiting or returning |
-| | `choose_action()` | Picks what to do from the priority table, DIAGRAMS.md 2.9 |
-| `pixhawk.py` | `connect()` | Connects through mavlink-router |
-| | `position_at(time)` | GPS, height, heading and tilt when an image was taken |
-| | `start_saved_mission()` | Arms in Auto mode, so the scout flies its saved mission |
-| | `arm()`, `take_off(height)`, `return_home()` | Basic commands, used by the X8 in Guided mode |
-| | `go_to(gps, height)` | Guided flight, mainly for the X8 |
-| | `move_by(right, forward)` | Small corrections |
-| | `jump_to_strip(number)` | Tells the Pixhawk which stored strip comes next |
-| | `pilot_has_control()` | True once the safety pilot switched to Loiter, AltHold or Stabilize. Stays true until disarmed |
-| `camera.py` | `newest_image()` | Latest image with its time, skipping old ones |
-| `vision.py` | `run_vision()` | Runs the camera and the job control asks for, in its own process |
-| `detector.py` | `find_people(image)` | Runs YOLO26n |
-| | `seen_twice(people)` | Reports only people seen in at least 2 images |
-| `wifi_sender.py` | `send_video(image)` | Live video to the GCS |
-| | `send_image(id, image)` | Detection and proof pictures, saved if Wi-Fi is down |
-| `radio.py` | `handle_message(message)` | Acts on each GCS command |
-| | `send_status()` | Short status when asked |
-| `scout.py` | `run_scout()` | Detects while the Pixhawk flies the strips |
-| | `report_person(person)` | Sends the detection message at the second sighting |
-| | `improve_report(person)` | Sends a better sighting of the same person, with the same ID |
-| | `is_turning()` | True when tilted more than 15 degrees or turning fast, so the image is ignored |
-| | `report_strip(number)` | Tells the GCS a strip is done or was missed |
-| | `strip_was_covered(number)` | Marks the ground each used image showed, and checks that the whole strip was seen at least twice |
-| | `set_strip_list(list, plan)` | Stores the new list. At the end of each strip, the next one on it is flown |
-| | `save_counter()` | Keeps the survivor counter on disk, so a number is never used twice |
-| `carrier.py` | `run_carrier()` | The X8's main loop |
-| | `follow_targets()` | Flies to the first target on the newest list |
-| | `report_stage(stage)` | Tells the GCS: flying, searching, descending, delivered, returning, landed |
-| | `search_around(point)` | Small search if nobody is visible |
-| | `deliver(target)` | Runs one whole delivery by calling the functions below |
-| | `wait_until_steady()` | Waits for low speed and tilt before each picture |
-| | `centre_over_person(limit)` | Hover, picture, calculate, move, repeat until within the limit |
-| | `come_down_in_stages()` | 20 m, 10 m, then 3 to 4 m |
-| | `side_step(box)` | Moves about 0.5 m beside the person, across the short side of the body |
-| | `take_proof()` | Pictures at drop height and about 8 m |
-| | `already_served(position)` | True within 2 m of a place that got a kit |
-| | `execute_drop(id)` | Saves the delivery, then turns the spool, so a restart never causes a second kit |
-| `kit_release.py` | `drop_kit()` | Turns the spool by one kit. There is no feedback from the mechanism |
-| `landing.py` | `save_takeoff_pictures()` | Saves pictures while climbing |
-| | `link_takeoff_pictures()` | Works out how far the drone drifted during the climb, so every picture points to the same spot |
-| | `pick_picture(height)` | Chooses the saved picture nearest the current height |
-| | `compare(live, saved)` | Finds how far off the drone is, and how sure it is |
-| | `guide_landing()` | Sends the offset and distance to the Pixhawk, which does the landing and any retry |
-| | `my_minute()` | True in the first 10 s of this drone's own landing minute, by GPS time |
-| `failsafe.py` | `watch_gcs()` | Returns home only when both links have been silent for the time limit |
-| | `early_return()` | True when the battery only just covers waiting, flying home and landing above 20% |
-| | `watch_program()` | Restarts a part that stops working |
+- `main.py`: starts the scout or X8 role, infers initial state from the Pixhawk, runs the control loop, handles interrupts, and repeats the active vision job every second.
+- `pixhawk.py`: connects through `mavlink-router`, keeps a 5 s history of poses (requesting `GLOBAL_POSITION_INT` and `ATTITUDE` at 20 Hz every second), reads GPS time from `SYSTEM_TIME`, latches pilot control on any armed mode outside Auto, Guided, RTL, Land and Smart RTL until disarm, and sends flight and landing commands.
+- `camera.py`: reads the newest frame with its capture time and reopens the camera after 2 s of failed reads.
+- `vision.py`: separate process owning the camera, checking that frame dimensions match config (wrong size sets camera health false), running takeoff/detect/centre/landing jobs, and reporting health.
+- `detector.py`: runs YOLO via Ultralytics and tracks people across frames so each is reported after 2 sightings.
+- `wifi_sender.py`: streams live video (dropping stale frames) and uploads saved pictures from a disk outbox.
+- `radio.py`: handles GCS messages on both links and sends status on LoRa polls or periodically on Wi-Fi.
+- `scout.py`: tracks strip lists, skips frames tilted past 15°, counts only frames taken over the strip (between its ends and within half the strip spacing), marks a strip covered at 80% of its 10% length slices, and persists the survivor counter.
+- `carrier.py`: tracks the X8 target list, kits, and served spots (2 m guard), computes centring offsets, and saves each delivery before turning the spool.
+- `kit_release.py`: wraps the separately installed `nidar_release.release_one()` stepper driver (no drop sensor feedback).
+- `landing.py`: saves takeoff pictures from 1 m to 15 m each time height grows by 1.4 times, drops frames that fail to match the one below, estimates shift with ORB/RANSAC, and checks the drone's lost-link landing minute by GPS time.
+- `failsafe.py`: checks two-way link loss and early battery return, and restarts a dead or hung vision process (10 s without a health message, or 90 s without the first one).
 
 Low battery, geofence and loss of the Pi are handled by the Pixhawk itself, so they work even if our program crashes.
 
@@ -427,8 +360,8 @@ Every message starts with six bytes for network, drone, type, session and a two-
 | Full state | Drone → GCS | Plan number, strips done, places served, drop in progress, kits | 22 | 57 ms |
 | Refused | Drone → GCS | Number and reason | 7 | 36 ms |
 
-- Delivery results: delivered, already delivered, nobody found, out of time, release failed.
-- "Health" is one bit each for armed, camera, GPS, Wi-Fi, LoRa, vision and pilot in control.
+- Delivery results: delivered, already delivered, nobody found, out of time, release failed, centring failed, target lost.
+- "Health" is one bit each for camera, GPS, Wi-Fi, LoRa, vision and Pixhawk-hears-Pi (alongside flags for armed, pilot in control, Pixhawk heard, heard LoRa and heard Wi-Fi).
 - Launch progress, "waiting to land" and "landed" are drone states, so the status already carries them.
 - Setup data (origin, strip table, settings) is large and goes over Wi-Fi only, on the ground. Each drone answers with its check code.
 
@@ -453,13 +386,14 @@ If an order is refused, the GCS shows the reason, drops that order and plans aga
 
 Ready check, all must be true for a drone before it can launch. Start unlocks when at least one scout is ready:
 
-- GPS lock good and home position set
+- GPS lock good, GPS time received from the Pixhawk's `SYSTEM_TIME` message (otherwise the drone says `"no GPS"`), and home position set
 - Battery full
 - Geofence loaded and verified, and for scouts the mission too
+- Pixhawk settings verified: `PLND_ENABLED` 1, `PLND_TYPE` 1, `PLND_STRICT` 1, `PLND_RET_MAX` 2 on every drone, and on the X8 `WPNAV_SPEED` = `speed_mps` × 100 (alias `WP_SPD` in m/s; the upload writes it from the plan)
 - Setup data and program version the same as on the GCS
 - LoRa answering and Wi-Fi video arriving
 - The Pixhawk hears the Pi's heartbeat
-- Camera and detector running
+- Camera and detector running (wrong picture sizes are rejected and make the camera `"not working"`)
 - No Pixhawk pre-arm errors
 - X8 has 5 kits
 
@@ -499,8 +433,8 @@ Normal flying:
 
 1. The Pixhawk flies the strips by itself, in Auto.
 2. The Pi sees which waypoint was reached, so it knows which strip is being flown.
-3. At the end of each strip, `strip_was_covered()` checks that the ground of that strip was seen at least twice.
-4. `report_strip()` sends the result. A strip that was not covered is flown once more. If it fails again, the screen shows it as not covered and the search moves on.
+3. At the end of each strip, `strip_was_covered()` checks whether at least 80% of the strip's 10% length slices saw a valid frame. A frame counts only when taken over the strip: between its ends and within half the strip spacing to the side.
+4. The Pi sends the strip result. A strip that was not covered is flown once more by either scout. After a second failure it is marked `NotCovered`; only the operator can reopen it.
 
 All strips are 19 m apart, so either scout can fly any strip at its own height with at least 20% overlap. They end 5 m inside the boundary. The camera sees at least 6.8 m ahead, so the edge is covered.
 
@@ -538,13 +472,13 @@ Four parts run side by side on each scout's Pi:
 For each image:
 
 1. `newest_image()` gives the latest image.
-2. `is_turning()` skips it if the drone is tilted.
+2. `is_turning()` skips it if roll or pitch exceeds 15 degrees.
 3. `find_people()` returns a box and confidence for each person.
 4. `position_at(time)` finds where the drone was when that image was taken, not when detection finished.
-5. `seen_twice()` links the same person across images.
+5. The tracker links the same person across images.
 6. At the second sighting, `report_person()` sends the report over both links, so the X8 can start early.
-7. `send_image()` sends the picture over Wi-Fi.
-8. If the person later appears closer to the image centre, `improve_report()` sends that better sighting with the same ID.
+7. The Wi-Fi sender queues the picture over Wi-Fi.
+8. If the person later appears closer to the image centre, a better sighting is sent with the same ID.
 
 IDs are the drone number and a counter, for example 1-07, so two scouts never use the same ID.
 
@@ -571,8 +505,9 @@ How the status is decided:
 | Picture | Laptop's model | Status |
 |---|---|---|
 | Arrived | Sees a person | Confirmed |
-| Arrived | Does not see a person | Doubtful |
-| Not arrived after about 3 s | Not run | Confirmed, the X8 will verify. Changed later if the picture arrives before the X8 is sent |
+| Arrived | Does not see a person | Doubtful, shown as "Rejected node 1" |
+| Arrived | Failed, absent, or unanswered after `model_wait_s` (10 s) | Doubtful, shown as "Unconfirmed node 2" (never Confirmed automatically) |
+| Not arrived after `picture_wait_s` (3 s) | Not run | Doubtful (never Confirmed automatically; a late picture showing a person can confirm it) |
 
 How `report_position()` works, for a 1280 x 720 image:
 
@@ -588,33 +523,32 @@ How `merge()` improves the position: a weighted average, where sightings nearer 
 
 What each survivor record holds: ID, position, number of sightings, confidence, pictures, how sure we are, where the kit is, number of tries, which scout found them, delivery time and final position.
 
-If two people close together were joined by mistake, the X8 can see both when it arrives. It reports the second one and `add_extra_person()` adds them.
+If two people close together were joined by mistake, the X8 can see both when it arrives. It reports the second one and `add_extra_person()` adds them as Doubtful.
 
 A place marked NotFound is not added again unless the laptop's model sees a person there.
 
 ## Dispatch the X8
 
-`decide()` runs when a survivor is confirmed, a delivery ends, the X8 changes state, or a hover limit runs out. It checks these in order and takes the first that applies:
+`decide()` runs when something it depends on has changed. It checks these in order and takes the first that applies:
 
-1. X8 is busy with a delivery: leave it alone.
-2. No kits left: reload if anyone is waiting or the scouts are still searching, otherwise return and stay.
-3. Keep only the survivors that pass `can_reach_and_return()`.
-4. Confirmed ones left: call `best_route()` and send the targets. If the X8 is on the pad and ready, launch it first. If it is on its way home with kits, turn it round.
-5. Someone is waiting but out of reach: return and reload.
-6. The scouts have finished and there are doubtful ones in reach: visit those.
-7. Scouts still searching, 1 or 2 kits left: return and reload.
-8. Scouts still searching, 3 or more kits left: hover, then return when the hover limit runs out.
-9. Nothing left to do: return and land.
+1. X8 is busy with a delivery, landing, returning, lost, or under pilot control: leave it alone.
+2. No kits left: return and reload (if flying), or cancel a queued launch (if on the pad).
+3. Keep only survivors that pass `can_reach_and_return()`.
+4. Confirmed ones left (first fewer than 2 failed tries, then 2 or more): call `best_route()` and send the targets. If the X8 is on the pad and ready, queue its launch. If it is on its way home with kits, turn it round.
+5. If the scouts have finished and no `New` survivor is pending picture check, check Doubtful ones in reach (the ones the laptop did not reject first) and send targets if battery, kits and time allow.
+6. Any Confirmed survivor still waiting out of reach, or scouts finished, or 1 or 2 kits left, or hover limit reached: return and reload (or land if nothing is left).
+7. Scouts still searching, 3 or more kits left, and hover limit not reached: hover (or return if still over the pad).
+8. No kits left at the base: rule 6 counts only for the scouts having finished. With a kit on board the X8 hovers where it is, and returns when its battery or the time no longer allows one more delivery right below it.
 
 How `best_route()` works: it tries every possible order of the next stops, up to the number of kits on board, adds the trip back to the pad, and keeps the shortest. With 10 survivors and 5 kits that is about 30,000 orders, which a laptop checks almost at once.
 
 `should_switch()` compares the new route with the current one. If the saving is below the limit (to be decided), the X8 keeps its current target.
 
-`can_reach_and_return()` adds the battery needed to fly there, deliver, fly home, wait 30 s and land with 20% left. It also checks that the X8 is back at its waiting point by 26:00. The drain comes from `config/drone_x8.yaml` until a test flight replaces it. The X8 repeats the battery check itself before it starts coming down.
+`can_reach_and_return()` adds the battery needed to fly there, deliver, fly home, wait 60 s (`x8_wait_allowance_s` in `config/mission.yaml`) and land with 20% left. It also checks that the X8 is back at its waiting point by 26:00. The drain comes from `config/drone_x8.yaml` until a test flight replaces it.
 
 On the X8:
 
-1. "Launch" arrives. It saves takeoff pictures, arms, climbs to 20 m in Guided mode and starts `follow_targets()`.
+1. "Launch" arrives. It saves takeoff pictures, arms, climbs to 20 m in Guided mode and starts flying to its target list.
 2. Each target list has a number. The X8 always uses the newest and ignores older ones that arrive late.
 3. It keeps the next 3 targets, so it can carry on through a short loss of both links.
 4. It sends its stage to the GCS at every change.
@@ -624,32 +558,33 @@ Reload on the pad:
 1. The X8 lands and disarms. The screen shows "Safe to load" only if no scout is due within 2 minutes.
 2. The magazine is swapped.
 3. "Loaded, launch" is pressed. `kits_loaded()` sends the new count of 5 to the X8, and the same countdown as a late launch runs.
-4. If a scout has to come back during loading, the screen shows "LEAVE THE PAD" with a sound, and the scout waits up to 2 minutes.
+4. While a scout is lost in the air, loading is never safe, and with an empty base there is nothing to load. If the X8 still has kits and can reach a confirmed person, it launches again by itself after a countdown, outside the minutes that are kept for the lost scout. It does not do that with a jammed release.
+5. If a scout has to come back during loading, the screen shows "LEAVE THE PAD" with a sound, and the scout waits up to 2 minutes.
 
 Kits are counted by the GCS and by the X8. If the two disagree, the lower number is used.
 
 ## Deliver
 
-`deliver(target)` on the X8, with estimated times:
+On the X8 (for a Doubtful survivor, it looks for a person first and only drops if it sees one; delivering makes the survivor Confirmed), with estimated times:
 
-| # | Function | What happens | Time |
+| # | Step | What happens | Time |
 |---|---|---|---|
 | 1 | `find_people()` | Looks from 20 m. If several people are visible, takes the one nearest the target. Skips anyone within 2 m of a place already served | 3 s |
-| 2 | `search_around()` | Only if nobody is visible. Flies a 10 m square around the spot | up to 20 s |
-| 3 | `centre_over_person()` | At 20 m, until within 1.5 m | 8 s |
-| 4 | `come_down_in_stages()` | Down to 10 m, centre again to within 0.7 m | 10 s |
-| 5 | `come_down_in_stages()` | Down to 3.5 m, centre again to within 0.3 m | 12 s |
-| 6 | | Averages its GPS while centred. This is the final geotag | during 5 |
-| 7 | `side_step()` | Moves 0.5 m to the side | 3 s |
+| 2 | Search around | Only if nobody is visible. Flies a 10 m square around the spot | up to 20 s |
+| 3 | Centre at 20 m | Until within 1.5 m | 8 s |
+| 4 | Stage to 10 m | Down to 10 m, centre again to within 0.7 m | 10 s |
+| 5 | Stage to 3.5 m | Down to 3.5 m, centre again to within 0.3 m | 12 s |
+| 6 | Save position | Works out the person's position from the last centred picture. This is the final geotag | during 5 |
+| 7 | Side step | Moves 0.5 m to the side | 3 s |
 | 8 | `execute_drop()` | Saves the delivery, then turns the spool by one kit | 1 s |
-| 9 | `take_proof()` | Picture at 3.5 m, then at 8 m while climbing | 2 s |
-| 10 | | Climbs to 20 m and reports over both links. Pictures upload on the way | 7 s |
+| 9 | Proof pictures | Picture at 3.5 m, then at 8 m while climbing | 2 s |
+| 10 | Climb and report | Climbs to 20 m and reports over both links. Pictures upload on the way | 7 s |
 
 About 46 s in total without a search. The simulator shows that 35 s would make a big difference, see DRONES.md. The limits and times must be tuned in real flights.
 
-Inside `centre_over_person()`:
+Inside each centring step:
 
-1. `wait_until_steady()`.
+1. Wait until steady.
 2. `newest_image()`, then `find_people()`.
 3. `pixel_to_metres()` gives how far right and ahead the person is.
 4. If within the limit, finish. Otherwise `move_by()` and repeat, up to 5 times.
@@ -692,13 +627,13 @@ There is no timer that ends the wait while a link works.
 
 If a Pixhawk returns by itself, because of low battery, the fence or a dead Pi, nobody can stop it. So the GCS blocks the pad, warns anyone on it, and tells a drone that is landing but still above 10 m to go back to its waiting point.
 
-If both links are lost, the drone lands in its own minute by GPS time. See DIAGRAMS.md 6.
+If both links are lost, the drone lands in its own minute by GPS time read from the Pixhawk's `SYSTEM_TIME` message (not the Pi's own clock); without GPS time it keeps waiting. See DIAGRAMS.md 6.
 
 `guide_landing()` on the drone:
 
 1. Control switches vision from detecting to comparing.
 2. The Pixhawk turns the drone to its takeoff heading by itself.
-3. From about 15 m down, repeats: `newest_image()`, `pick_picture()`, `compare()`, then sends the offset and the distance to the Pixhawk.
+3. Takeoff pictures were saved from 1 m to 15 m each time the height grew by 1.4 times; any picture that could not be matched to the one below was dropped. From 15 m down, repeats: `newest_image()`, `pick_picture()`, `compare()`, then sends the offset and the distance to the Pixhawk.
 4. Below about 1 m, stops correcting and lets it go straight down.
 
 `guide_landing()` runs whenever the Pixhawk is returning or landing, for any reason. So a low-battery return also gets picture guidance.

@@ -9,3 +9,6 @@ wifi:
 lora:
   works: [yes, yes, yes]
   loss_pct: [2, 2, 2]
+battery:
+  charge_pct: [100, 100, 100]   # a new number puts in a battery with this charge at once, also in flight
+  number: [1, 1, 1]             # one more is a fresh battery. sim/crew.py counts up before a mission

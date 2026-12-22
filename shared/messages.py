@@ -26,7 +26,7 @@ NETWORK = 0x52
 SLOT_OWNERS = ("3", "1", "2")  # GPS minute modulo three
 MAX_BYTES = 255  # one LoRa packet
 MAX_STRIPS = 200  # a list of all strips has to fit in one packet
-MAX_POSITION_M = 3276.0
+MAX_POSITION_M = 3276.7  # the farthest a position can be from the plan's origin and still fit in a message
 MAX_CONFIRMED = 8  # confirmations in one call or status
 
 TYPES = {
@@ -67,7 +67,6 @@ REASONS = (
     "far from the plan",
 )
 NONE_POS, NONE_U8, NONE_U16 = -32768, 255, 65535
-MAX_POSITION_M = 3276.7  # the farthest a position can be from the plan's origin and still fit in a message
 
 
 def program_version() -> str:

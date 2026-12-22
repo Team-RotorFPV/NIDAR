@@ -30,7 +30,11 @@ ALLOWED_ACTIONS = frozenset({
     "return_all",
     "land_all",
     "late_launch",
-    "retry",
+    "pause",
+    "resume",
+    "continue",
+    "restart",
+    "new_mission",
     "kits_loaded",
 })
 _ALLOWED_ORIGIN_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -126,10 +130,10 @@ def create_app(runtime: Any) -> FastAPI:
         data = {k: v for k, v in body.items() if k != "action"}
         if action_name == "load_kml" and (not isinstance(data.get("kml"), str) or not data["kml"].strip()):
             return JSONResponse({"ok": False, "error": "load_kml requires non-empty 'kml' string"}, status_code=400)
-        if action_name == "late_launch" and str(data.get("drone")) not in runtime.drones:
-            return JSONResponse({"ok": False, "error": "late_launch requires a valid 'drone'"}, status_code=400)
-        if action_name == "retry" and data.get("drone") is not None and str(data["drone"]) not in runtime.drones:
-            return JSONResponse({"ok": False, "error": "retry requires a valid 'drone' or null"}, status_code=400)
+        if action_name in ("late_launch", "restart") and str(data.get("drone")) not in runtime.drones:
+            return JSONResponse({"ok": False, "error": f"{action_name} requires a valid 'drone'"}, status_code=400)
+        if action_name in ("pause", "resume") and data.get("drone") is not None and str(data["drone"]) not in runtime.drones:
+            return JSONResponse({"ok": False, "error": f"{action_name} requires a valid 'drone' or null"}, status_code=400)
 
         try:
             result = await runtime.action(action_name, data)

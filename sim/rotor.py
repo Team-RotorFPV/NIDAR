@@ -54,9 +54,10 @@ class Rotor:
     def install_program(self) -> None:
         """The program and its options are the ones of the real Pi, only with the addresses of the layers."""
         n = self.n
+        model = f"nidar-sim/models/yolo26s-aerialperson-{256 if n == 3 else 640}_ncnn_model"
         command = [sys.executable, "-m", "drone.main", "--drone", str(n), "--mavlink", f"udp:127.0.0.1:{14540 + n}",
                    "--gcs", "127.0.0.1", "--port", str(8000 + n), "--lora", f"/tmp/nidar/lora{n}",
-                   "--camera", f"http://127.0.0.1:{9000 + n}", "--model", str(Path.home() / "nidar-sim/models/yolo26n-aerialperson.pt"),
+                   "--camera", f"http://127.0.0.1:{9000 + n}", "--model", str(Path.home() / model),
                    "--folder", str(Path.home() / f"nidar-sim/drone{n}/pi")]
         (self.home / f"apps/{APP}.json").write_text(json.dumps({
             "directory": str(ROOT), "command": command, "routes": [f"udp:127.0.0.1:{14540 + n}"],
@@ -92,7 +93,7 @@ class Rotor:
 
 
 def wait_for_webcam(n: int) -> None:
-    """The drone program opens its camera only once, so the camera has to be there first."""
+    """Wait for the webcam so it is already serving before the drone program starts."""
     print("Waiting for the webcam", flush=True)
     while True:
         try:

@@ -17,9 +17,12 @@ from pymavlink.dialects.v20 import ardupilotmega as mav
 from shared.geo import to_gps, to_metres
 from shared.messages import MODES
 
-PILOT_MODES = frozenset({"LOITER", "ALT_HOLD", "STABILIZE"})
+SYSTEM_MODES = frozenset({"AUTO", "GUIDED", "RTL", "LAND", "SMART_RTL"})
 POSE_WINDOW_S = 5.0
+POSE_INTERVAL_US = 50000  # 20 Hz for GLOBAL_POSITION_INT and ATTITUDE
 HEARTBEAT_OLD_S = 3.0
+MIN_UNIX_USEC = 1.6e15  # ignore zero or pre-2020-09 SYSTEM_TIME dates
+MAX_UNIX_USEC = 4.1e15  # ignore absurd post-2099 SYSTEM_TIME dates
 
 
 class Pixhawk:
@@ -64,6 +67,7 @@ class Pixhawk:
             "echo_at": 0.0,
             "height_at": 0.0,
             "speed": None,
+            "clock_offset": None,
         }
 
     def start(self) -> None:
@@ -106,7 +110,7 @@ class Pixhawk:
                 st["mode"] = mode
                 if not armed:
                     self._pilot_latched = False
-                elif mode in PILOT_MODES:
+                elif mode not in SYSTEM_MODES:
                     self._pilot_latched = True
             elif kind == "GLOBAL_POSITION_INT":
                 st["lat"] = msg.lat / 1e7
@@ -136,6 +140,9 @@ class Pixhawk:
                 st["echo_at"] = now
             elif kind == "MISSION_CURRENT":
                 st["mission_seq"] = int(msg.seq)
+            elif kind == "SYSTEM_TIME":
+                if MIN_UNIX_USEC < msg.time_unix_usec < MAX_UNIX_USEC:
+                    st["clock_offset"] = msg.time_unix_usec / 1e6 - now
 
     def _record_pose(self, now: float) -> None:
         st = self.status
@@ -181,6 +188,11 @@ class Pixhawk:
         with self._lock:
             return self._pilot_latched
 
+    def gps_time(self) -> float | None:
+        with self._lock:
+            offset = self.status["clock_offset"]
+        return None if offset is None else time.time() + offset
+
     def send_heartbeat(self) -> None:
         now = time.time()
         if now - self._ping_at >= 1.0:
@@ -189,6 +201,16 @@ class Pixhawk:
                 self.drone_sysid, 1, mav.MAV_CMD_REQUEST_MESSAGE, 0, mav.MAVLINK_MSG_ID_HEARTBEAT,
                 0, 0, 0, 0, 0, 0,
             )
+            self._conn.mav.command_long_send(
+                self.drone_sysid, 1, mav.MAV_CMD_REQUEST_MESSAGE, 0, mav.MAVLINK_MSG_ID_SYSTEM_TIME,
+                0, 0, 0, 0, 0, 0,
+            )
+            # Re-sent each second so a later GCS telemetry request cannot slow these down again.
+            for msg_id in (mav.MAVLINK_MSG_ID_GLOBAL_POSITION_INT, mav.MAVLINK_MSG_ID_ATTITUDE):
+                self._conn.mav.command_long_send(
+                    self.drone_sysid, 1, mav.MAV_CMD_SET_MESSAGE_INTERVAL, 0, msg_id,
+                    POSE_INTERVAL_US, 0, 0, 0, 0, 0,
+                )
         self._conn.mav.heartbeat_send(mav.MAV_TYPE_ONBOARD_CONTROLLER, mav.MAV_AUTOPILOT_INVALID, 0, 0, 0)
 
     def _set_mode(self, mode_name: str) -> None:
@@ -218,9 +240,6 @@ class Pixhawk:
 
     def land(self) -> None:
         self._set_mode("LAND")
-
-    def hold(self) -> None:
-        self._set_mode("BRAKE")
 
     def go_to(self, x: float, y: float, height_m: float) -> None:
         """Fly to local [x, y] metres from `self.origin` at `height_m` AGL in GUIDED mode."""

@@ -2,7 +2,7 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { useEffect, useRef, useState } from 'react';
 
-import { survivorLook, survivorText } from './gcs.js';
+import { isConfirmed, survivorLabel, survivorLook, survivorText } from './gcs.js';
 
 const TRAIL_STEP_M = 2;
 
@@ -76,7 +76,7 @@ export default function Map({ snap }) {
     if (!map.current || !about || !ring || fitted.current === key) return;
     fitted.current = key;
     const bounds = L.latLngBounds(ring);
-    map.current.fitBounds(bounds, { padding: [44, 44] });
+    map.current.fitBounds(bounds, { paddingTopLeft: [44, 44], paddingBottomRight: [44, 80] });
     const urls = [];
     for (let z = about.min_zoom; z <= about.max_zoom; z += 1) {
       const [a, b] = [bounds.getNorthWest(), bounds.getSouthEast()].map((p) => map.current.project(p, z).divideBy(256).floor());
@@ -122,16 +122,27 @@ export default function Map({ snap }) {
     });
     const x8Id = Object.keys(setup.drones).find((d) => setup.drones[d].role !== 'scout');
     const x8 = x8Id ? snap.drones[x8Id] : null;
-    if (x8 && snap.x8.sent.length && x8.x != null) {
-      add(L.polyline(line([[x8.x, x8.y], ...snap.x8.sent.map((t) => [t.x, t.y])]), { className: `route drone-${x8Id}`, interactive: false }));
+    if (x8) {
+      // Always there: the way it flies now or would fly next, then thinner everyone who waits for a later trip
+      const places = (ids) => ids.map((id) => snap.survivors[id]).filter(Boolean).map((s) => [s.x, s.y]);
+      const now = places(snap.x8_route.now);
+      const later = places(snap.x8_route.later);
+      const from = x8.x != null ? [x8.x, x8.y] : [0, 0];
+      const home = plan.waiting[x8Id];
+      const draw = (points, look) => points.length > 1
+        && add(L.polyline(line(points), { className: `route ${look} drone-${x8Id}`, interactive: false }));
+      if (now.length || x8.armed) draw([from, ...now, home], 'now');
+      if (later.length) draw([now.at(-1) ?? [0, 0], ...later], 'later');
     }
     Object.values(snap.survivors).forEach((s) => {
       const look = survivorLook(s);
+      const label = survivorLabel(s);
+      const mark = isConfirmed(s) && s.node ? Number(s.node) : s.rejected ? '×' : '?';
       const icon = L.divIcon({
         className: `survivor-mark ${look}`, iconSize: [26, 26], iconAnchor: [13, 13],
-        html: `<span>${Number(s.node)}</span>`,
+        html: `<span>${mark}</span>`,
       });
-      add(L.marker(gps([s.x, s.y]), { icon }), `Node ${s.node}: ${survivorText(s, snap.started_at)}`);
+      add(L.marker(gps([s.x, s.y]), { icon }), `${label}: ${survivorText(s, snap.started_at)}`);
     });
     Object.entries(snap.drones).forEach(([d, r]) => {
       if (r.x != null) add(L.marker(gps([r.x, r.y]), { icon: droneIcon(d, plan.drones[d].role), zIndexOffset: 1000 }), plan.drones[d].name);

@@ -4,8 +4,6 @@ strip_end_margin_m: 5       # strips end this far inside the real boundary
 fence_margin_m: 3
 kits_per_load: 5            # initial load, editable before plan upload
 kit_stock: 10               # includes those already on board
-kit_kg: 0.2
-survivor_max: 10
 
 climb_mps: 2.5
 pad_clear_m: 15             # one drone at a time inside this circle
@@ -14,10 +12,8 @@ waiting_point_m: 20
 battery_low_pct: 20         # Pixhawk returns by itself
 battery_critical_pct: 10    # Pixhawk lands where it is
 wait_allowance_s: 120       # scouts return early enough to wait this long
-x8_wait_allowance_s: 30     # shorter, because the X8 always lands first
+x8_wait_allowance_s: 60     # a lost-link wait can take up to 170 s, the rest of that comes out of battery_low_pct
 x8_launch_found: 1          # survivors found before the X8 takes off
-swap_battery: never         # never, if_needed or always. Team to decide
-swap_battery_s: 90          # assumed time for both, including the Pi restarting
 
 link_lost_s: 30             # both links silent
 landing_slot_s: 60          # lost-link landing slot, one drone per minute in turn

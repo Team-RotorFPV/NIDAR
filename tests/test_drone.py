@@ -101,6 +101,7 @@ def _make_pixhawk(drone_id: str, origin: list[float] | None = None) -> tuple[Pix
         pitch=0.0,
         battery=98,
         mission_seq=0,
+        clock_offset=0.0,
     )
     return px, conn
 
@@ -270,7 +271,7 @@ def test_landing_compare_gallery_and_minute_windows() -> None:
     assert res["dx_px"] == pytest.approx(-12.0, abs=1.5)
     assert res["dy_px"] == pytest.approx(8.0, abs=1.5)
 
-    gallery = TakeoffGallery(step_m=2.0)
+    gallery = TakeoffGallery()
     assert gallery.save_takeoff_pictures(4.0, saved)
     assert not gallery.save_takeoff_pictures(4.5, saved)
     assert gallery.save_takeoff_pictures(7.0, live)
@@ -922,8 +923,8 @@ def test_detector_passes_imgsz_and_keeps_original_pixels():
                 [0, 3],
             ))]
 
-    dets = find_people(np.zeros((720, 1280, 3), np.uint8), FakeModel(), min_confidence=0.25, imgsz=256)
-    assert seen_calls == [{"classes": [0], "conf": 0.25, "verbose": False, "imgsz": 256}]
+    dets = find_people(np.zeros((720, 1280, 3), np.uint8), FakeModel(), min_confidence=0.25, imgsz=(160, 256))
+    assert seen_calls == [{"classes": [0], "conf": 0.25, "verbose": False, "imgsz": (160, 256)}]
     assert [(d["px"], d["py"]) for d in dets] == [(30.0, 50.0)]
 
 
@@ -992,8 +993,38 @@ def test_run_vision_emits_people_before_video_with_imgsz_and_frame_size():
     assert people_ev is not None and video_ev is not None
     assert people_ev["imgsz"] == 256 and people_ev["frame_size"] == (1280, 720)
     assert isinstance(people_ev["infer_s"], float) and people_ev["infer_s"] >= 0.0
-    assert order[0] == ("predict", 256, (720, 1280))
+    assert order[0] == ("predict", (160, 256), (720, 1280))
     assert order[1][0] == "encode"
+
+
+def test_vision_stays_on_the_cores_it_is_given(monkeypatch):
+    import os
+    import queue
+
+    from drone import vision
+
+    order = []
+
+    class FakeCam:
+        def __init__(self, **kwargs):
+            order.append("camera")
+
+        def start(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(vision, "Camera", FakeCam)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: {0, 1, 2, 3}, raising=False)
+    monkeypatch.setattr(os, "sched_setaffinity", lambda _pid, cores: order.append(list(cores)), raising=False)
+    for limit, expected in (("2", [[2, 3], "camera"]), (None, ["camera"])):
+        order.clear()
+        monkeypatch.setenv("OMP_NUM_THREADS", limit) if limit else monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+        jobs = queue.Queue()
+        jobs.put(None)
+        vision.run_vision({"width": 1280, "height": 720}, None, 0.25, jobs, queue.Queue())
+        assert order == expected
 
 
 def test_x8_enforces_strict_500ms_freshness_with_diagnostics(tmp_path, setup_bundle, monkeypatch, capsys):

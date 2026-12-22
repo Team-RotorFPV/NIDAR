@@ -10,5 +10,9 @@ node_modules/
 /desktop/stage/
 /desktop/release/
 /sim/*.local.json
+/sim/config_lan/
 /sim/world/flight.sdf
 /sim/world/previews*/
+/sim/world/hard.sdf
+/sim/world/hard_truth.json
+/sim/world/hard_assets/

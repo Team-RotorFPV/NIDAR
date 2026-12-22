@@ -668,6 +668,29 @@ def _request_param(drone: DroneLink, name: str, timeout: float = 1.5) -> float |
     return None
 
 
+CARRIER_SPEED = [("WPNAV_SPEED", 100.0), ("WP_SPD", 1.0)]  # cm/s, and m/s in newer ArduPilot versions
+
+
+def write_carrier_speed(drone: DroneLink, speed_mps: float) -> None:
+    """Give the X8's Pixhawk the speed of the plan. Only while disarmed. check_settings() reports it if this did not work.
+
+    The scouts get their speed with their mission. This is the only setting that the GCS writes.
+    """
+    for name, scale in CARRIER_SPEED:
+        value = _request_param(drone, name)
+        if value is None:
+            continue
+        for _ in range(3):
+            if value is not None and abs(value / scale - speed_mps) < 0.01:
+                return
+            if drone.status["armed"] is not False:
+                raise RuntimeError("it is armed")
+            drone.conn.mav.param_set_send(drone.target_system, drone.target_component, name.encode("ascii"),
+                                          speed_mps * scale, mavutil.mavlink.MAV_PARAM_TYPE_REAL32)
+            value = _request_param(drone, name)
+        return
+
+
 def expected_pixhawk_params(
     drone_cfg: dict[str, Any],
     mission_cfg: dict[str, Any],
@@ -703,9 +726,15 @@ def expected_pixhawk_params(
         {"names": [("FENCE_ENABLE", 1.0)], "expected": 1.0, "tol": 0.01},
         {"names": [("FENCE_TYPE", 1.0)], "validator": lambda v: (int(round(v)) & 4) != 0, "expected": "polygon bit (4)"},
         {"names": [("FENCE_ACTION", 1.0)], "expected": 1.0, "tol": 0.01},
+        {"names": [("PLND_ENABLED", 1.0)], "expected": 1.0, "tol": 0.01},
+        {"names": [("PLND_TYPE", 1.0)], "expected": 1.0, "tol": 0.01},
+        {"names": [("PLND_STRICT", 1.0)], "expected": 1.0, "tol": 0.01},
+        {"names": [("PLND_RET_MAX", 1.0)], "expected": 2.0, "tol": 0.01},
     ]
     if drone_cfg.get("role") == "scout":
         rules.append({"names": [("AUTO_OPTIONS", 1.0)], "expected": 3.0, "tol": 0.01})
+    elif drone_cfg.get("role") == "carrier":
+        rules.append({"names": CARRIER_SPEED, "expected": float(drone_cfg["speed_mps"]), "tol": 0.1})
     return rules
 
 

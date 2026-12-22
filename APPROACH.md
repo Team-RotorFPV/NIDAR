@@ -4,7 +4,7 @@ Agreed steps only. Each step is added once the team settles it.
 
 ## Fleet and links
 
-- 2 scout quads, 1 X8 carrier, all with Pixhawks running ArduPilot. Specifications are in [DRONES.md](DRONES.md).
+- 2 scout quads, 1 X8 carrier, all with Pixhawks running ArduPilot. Specifications are in [DRONES.md](Documents/DRONES.md).
 - Our own GCS software runs the mission. Mission Planner only monitors.
 - Wi-Fi carries video and full MAVLink. Our own GCS messages go over LoRa and Wi-Fi at the same time.
 - One link down: the mission continues on the other. A drone goes into lost-link failsafe only when both are down.
@@ -81,7 +81,7 @@ Assumptions to check:
 ## Step 3: Search (agreed)
 
 1. Scouts fly their strips without stopping. When one sees a person, it reports them and keeps going.
-2. The GCS marks every strip as waiting, flying or done. A strip is done only if the Pi processed images the whole way. Otherwise it goes back to waiting.
+2. The GCS marks every strip as waiting, flying, done or NotCovered. A strip picture counts only when taken over the strip (between its ends and within half the strip spacing to the side). A strip that was not covered is flown once more by either scout; after a second failure it is marked NotCovered, and only the operator can reopen it.
 3. When a scout finishes early, the GCS gives it the farthest unflown strip from the other sector. This happens only if the other scout has at least two strips left and the helper has enough battery to fly the strip and return.
 4. To avoid double work, the GCS removes the strip from the first scout, waits for confirmation, then gives it to the helper.
 5. If a scout fails or returns early, the other scout gets its unfinished strips, as far as its battery allows.
@@ -141,11 +141,11 @@ All on the GCS laptop, with no operator input:
 
 Stages: New, Confirmed, Assigned to X8, Delivered. If the X8 finds nobody, the survivor is marked Not found and the kit is kept.
 
-If Wi-Fi is down there is no image to check, so the GCS accepts the scout's report and the X8 verifies it.
+If Wi-Fi is down there is no image to check, so after 3 s the survivor becomes Doubtful (never Confirmed automatically), and the X8 checks it last after the scouts finish and no reachable Confirmed survivor is left.
 
-Doubtful survivors (the scout says person, the laptop disagrees):
+Doubtful survivors (the scout says person, and the laptop disagrees, no picture arrives, or the picture model fails or is absent):
 
-- Never deleted. The X8 visits them last, after every confirmed survivor.
+- Never deleted. The X8 visits them last, only after the scouts finish and no reachable Confirmed survivor is left, if battery and time allow. It looks for a person first and only drops if it sees one; a delivery makes the survivor Confirmed. The screen calls one "Rejected node" if the laptop sees no person in the picture, and "Unconfirmed node" if the laptop could not check it. They have their own numbers, so the confirmed nodes stay 1, 2, 3.
 - The rules allow at most 10 survivors. If the total is above 10, some must be false. If it is 10 or below, the doubtful ones could still be real or false, so the X8 checks them.
 - Once 10 kits have been delivered to people the X8 has seen, the mission is done and everyone returns.
 
@@ -212,7 +212,7 @@ No printed markers, because we do not know if they are allowed. Each drone lands
 At takeoff:
 
 1. The drone climbs straight up, with the camera pointing down.
-2. It saves pictures all the way up to about 15 m, each with its height and heading.
+2. It saves pictures from 1 m up to 15 m, each time the height grows by 1.4 times, and drops any picture that cannot be matched to the one below.
 
 Coming back:
 

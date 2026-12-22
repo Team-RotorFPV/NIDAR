@@ -173,6 +173,8 @@ class Pi:
     def do_strip_list(self, m):
         self.ok(m)
         self.plan_number, self.strips = m["plan_number"], m["strips"]
+        if self.strips and self.x.state == "WaitingToLand":
+            self.x.state, self.x.mode, self.strip = "Searching", "AUTO", self.strips.pop(0)
 
     def do_targets(self, m):
         self.ok(m)
@@ -435,6 +437,13 @@ def test_whole_mission(tmp_path):
             assert not snap["drones"]["1"]["lost"] and snap["stage"] == "Running"
             assert snap["drones"]["1"]["links"]["lora"] > snap["now"] - 3
 
+            assert snap["blocked"]["restart"]["2"] == ["it has to land first"]
+            assert (await f.press("pause", drone="2"))["ok"]
+            await f.until(lambda s: s["drones"]["2"]["state"] == "WaitingToLand")
+            assert "go_wait" in f.pis["2"].orders and (await f.press("resume", drone="2"))["ok"]
+            await f.until(lambda s: s["drones"]["2"]["state"] == "Searching")
+            assert (await f.press("new_mission"))["error"] == "bring all drones home first, with Return all"
+
             assert (await f.press("return_all")) == {"ok": True}
             snap = await f.until(lambda s: s["stage"] == "Done", 40)
             assert snap["safe_to_approach"] == ["1", "2", "3"]
@@ -445,6 +454,17 @@ def test_whole_mission(tmp_path):
             row = next(s for s in report["survivors"] if s["id"] == "2-01")
             for path in row["pictures"] + row["proofs"]:
                 assert (f.folder / path).is_file()
+
+            old = snap["plan"]["checksum"]
+            f.pis["1"].wifi = True
+            for d in "123":
+                f.drones[d].state = "Ready"  # as the drone program says as soon as it is disarmed
+            await f.until(lambda s: s["up"]["1"]["wifi"])
+            assert (await f.press("new_mission")) == {"ok": True}
+            snap = await f.until(lambda s: s["stage"] in ("Uploaded", "Ready") and not s["setup"]["busy"])
+            assert snap["plan"]["checksum"] != old and not snap["survivors"] and snap["setup"]["error"] == ""
+            assert all(f.pis[d].setup["checksum"] == snap["plan"]["checksum"] for d in "123")
+            assert json.loads((f.folder / "report-1.json").read_text(encoding="utf-8"))["kits_delivered"] == 1
 
     play(mission())
 

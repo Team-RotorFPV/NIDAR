@@ -430,7 +430,7 @@ function createWindow() {
     height: 860,
     minWidth: 1120,
     minHeight: 700,
-    backgroundColor: '#07090d',
+    backgroundColor: '#171d1c',
     title: 'RescueSwarm GCS',
     autoHideMenuBar: true,
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
@@ -450,7 +450,7 @@ function createWindow() {
         overrideBrowserWindowOptions: {
           width: 960,
           height: 640,
-          backgroundColor: '#07090d',
+          backgroundColor: '#171d1c',
           autoHideMenuBar: true,
           webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
         },

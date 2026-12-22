@@ -441,6 +441,22 @@ def test_scout_lost_for_good_frees_its_strips_and_its_minute(plan, tmp_path):
     assert report["kits_delivered"] == 4
 
 
+def test_x8_goes_on_with_its_kits_after_a_scout_is_lost_for_good(plan, tmp_path):
+    w = World(plan, tmp_path, spread(5, 2))
+    w.start()
+    w.run(until=lambda: w.gcs.survivors.delivered() >= 1)
+    w.links_up["2"] = False
+    w.run(until=lambda: w.state.drone("2")["lost"])
+    w.run(until=lambda: w.drones["3"].state in ("Flying", "Hovering"))
+    w.drones["3"].go_home()  # for whatever reason, with kits aboard
+    w.run(until=lambda: not w.drones["3"].armed)
+    w.drones["3"].state = "Ready"  # as the drone program says as soon as it is disarmed
+    kits, delivered = w.drones["3"].kits, w.gcs.survivors.delivered()
+    assert kits > 0
+    w.run(until=lambda: w.gcs.survivors.delivered() > delivered)
+    assert w.drones["3"].kits == kits - 1 and w.person_at_pad is None
+
+
 def test_scout_back_after_40_seconds_goes_on_searching(plan, tmp_path):
     w = World(plan, tmp_path)
     w.start()

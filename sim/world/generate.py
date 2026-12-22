@@ -336,6 +336,18 @@ def _add_structure_model(world: ET.Element, spec: dict, bales_mod=None) -> bool:
     return True
 
 
+def add_tree(world: ET.Element, name: str, kind: str, x: float, y: float, sc: float, yaw: float, lean: float = 0.0) -> None:
+    """One tree. `lean` in radians: about 1.45 is a fallen tree."""
+    tm = _el(world, "model", name=name)
+    _el(tm, "static", "true")
+    _el(tm, "pose", f"{x:.2f} {y:.2f} 0 {lean:g} 0 {yaw:.3f}")
+    tl = _el(tm, "link", name="link")
+    leaf_tex = "assets/textures/leaf_olive_albedo.png" if kind == "tree_b" else "assets/textures/leaf_broad_albedo.png"
+    _add_pbr_visual(tl, "trunk", f"assets/meshes/{kind}_trunk.obj", "assets/cc0/eucalyptus_bark/albedo.jpg", normal_uri="assets/cc0/eucalyptus_bark/normal.jpg", roughness_uri="assets/cc0/eucalyptus_bark/roughness.jpg", scale=(sc, sc, sc))
+    _add_pbr_visual(tl, "canopy", f"assets/meshes/{kind}_canopy.obj", leaf_tex, roughness=0.86, double_sided=True, scale=(sc, sc, sc))
+    _add_cyl_collision(tl, "col_trunk", 0.0, 0.0, 2.5 * sc, 0.32 * sc, 5.0 * sc)
+
+
 def build_world_sdf(
     world_dir: Path = WORLD_DIR,
     seed: int | None = None,
@@ -470,15 +482,8 @@ def build_world_sdf(
             bales_integrated = True
 
     # 5. Patchy Interior Trees & Shrubs + Grass Tuft Clusters
-    for idx, (kind, tx, ty, sc, yaw, col_r) in enumerate(specs["interior_trees"]):
-        tm = _el(world, "model", name=f"arena_tree_{idx}")
-        _el(tm, "static", "true")
-        _el(tm, "pose", f"{tx:.2f} {ty:.2f} 0 0 0 {yaw:.3f}")
-        tl = _el(tm, "link", name="link")
-        leaf_tex = "assets/textures/leaf_olive_albedo.png" if kind == "tree_b" else "assets/textures/leaf_broad_albedo.png"
-        _add_pbr_visual(tl, "trunk", f"assets/meshes/{kind}_trunk.obj", "assets/cc0/eucalyptus_bark/albedo.jpg", normal_uri="assets/cc0/eucalyptus_bark/normal.jpg", roughness_uri="assets/cc0/eucalyptus_bark/roughness.jpg", scale=(sc, sc, sc))
-        _add_pbr_visual(tl, "canopy", f"assets/meshes/{kind}_canopy.obj", leaf_tex, roughness=0.86, double_sided=True, scale=(sc, sc, sc))
-        _add_cyl_collision(tl, "col_trunk", 0.0, 0.0, 2.5 * sc, 0.32 * sc, 5.0 * sc)
+    for idx, (kind, tx, ty, sc, yaw, _r) in enumerate(specs["interior_trees"]):
+        add_tree(world, f"arena_tree_{idx}", kind, tx, ty, sc, yaw)
 
     bushes_model = _el(world, "model", name="arena_bushes")
     _el(bushes_model, "static", "true")

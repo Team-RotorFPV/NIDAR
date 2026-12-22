@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 
-import { SpotlightCard } from './components/ReactBits.jsx';
-
 /** Desktop-only engine status & log drawer (shown only when running inside Electron). */
 export default function EngineDrawer({ onClose, restartLocked }) {
   const [restartError, setRestartError] = useState('');
@@ -51,7 +49,7 @@ export default function EngineDrawer({ onClose, restartLocked }) {
   return (
     <div className="drawer-backdrop" role="dialog" aria-modal="true" aria-label="Engine settings"
       onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <SpotlightCard className="engine-drawer">
+      <div className="engine-drawer">
         <header className="drawer-head">
           <div>
             <h2>Engine &amp; runtime</h2>
@@ -90,7 +88,7 @@ export default function EngineDrawer({ onClose, restartLocked }) {
             </div>
           ))}
         </div>
-      </SpotlightCard>
+      </div>
     </div>
   );
 }
